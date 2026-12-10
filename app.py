@@ -175,8 +175,13 @@ def main():
     restore(str(DB), blob, log=log)
     cfg = build_config()
     store = Store(DB)
+    from goldbot import feed
+    feed.configure(cfg)
+    if feed.ensure_symbol(store, cfg):
+        log("bar cache was for another instrument: wiped")
     sync = StateSync(str(DB), blob, every=int(os.environ.get("STATE_SYNC_SECONDS", "60")), log=log)
     sync.start()
+    sync.flush(force=True)     # push the wiped cache up before a restart can restore it
     bot = GoldBot(cfg, store, log=lambda m: print("[bot] %s" % m, flush=True))
     bot.flush_state = sync.flush
     port = int(os.environ.get("PORT", "8080"))

@@ -98,6 +98,21 @@ class Store:
                             (key, json.dumps(value, ensure_ascii=False)))
             self.db.commit()
 
+    def wipe_prices(self, keep_prefixes=()):
+        """Drop everything that describes another instrument's prices.
+
+        A gold bar next to a Nasdaq quote is worse than no bar: the ladder would
+        print levels 3000 points off his chart and the alerts would fire on them.
+        Only price state goes; his trade ledger and the day stamps stay.
+        """
+        with self.lock:
+            for table in ("bars_1m", "tf_bars", "tf_meta", "alerts", "hours"):
+                self.db.execute("DELETE FROM %s" % table)
+            for (key,) in self.db.execute("SELECT k FROM kv").fetchall():
+                if not any(key.startswith(p) for p in keep_prefixes):
+                    self.db.execute("DELETE FROM kv WHERE k=?", (key,))
+            self.db.commit()
+
     # ---- alert dedupe ----------------------------------------------------
     def alert_seen(self, key, cooldown_seconds):
         with self.lock:

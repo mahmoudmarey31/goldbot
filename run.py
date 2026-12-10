@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parent
 def open_env():
     cfg = Config(ROOT / "config.json")
     store = Store(ROOT / "data" / "goldbot.sqlite")
+    feed.configure(cfg)
+    if feed.ensure_symbol(store, cfg):
+        print("[bot] bar cache was for another instrument: wiped")
     return cfg, store
 
 

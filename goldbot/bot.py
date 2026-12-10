@@ -155,7 +155,8 @@ class GoldBot:
         try:
             bundle = feed.bars_bundle(self.store, self.cfg, cache_only=self.cache_only)
             suspect = bool(bundle.get("_stressed"))
-            if self.cfg.get("twelvedata_key") and bundle.get("_source") != "td":
+            if (self.cfg.get("feed_provider", "twelvedata") == "twelvedata"
+                    and self.cfg.get("twelvedata_key") and bundle.get("_source") != "td"):
                 suspect = True
         except Exception:
             suspect = True

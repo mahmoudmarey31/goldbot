@@ -50,6 +50,24 @@ def configure(cfg):
     STATE["feed_symbol"] = cfg.get("feed_symbol", "GC=F")
     STATE["symbol"] = cfg.get("symbol", "XAUUSD")
     return STATE
+
+
+KEEP_ON_SYMBOL_CHANGE = ("tg_offset", "last_plan_day", "last_eod_day", "trades", "ledger",
+                         "position", "week", "review", "trade")
+
+
+def ensure_symbol(store, cfg):
+    """Wipe the bar cache when the stored one belongs to another instrument.
+
+    Returns True when it wiped, so the caller can push the clean state up before
+    the process restarts and restores the old blob.
+    """
+    sym = str(cfg.get("symbol", "XAUUSD"))
+    if store.get("bars_symbol") == sym:
+        return False
+    store.wipe_prices(KEEP_ON_SYMBOL_CHANGE)
+    store.set("bars_symbol", sym)
+    return True
 SWISS = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
 GOLDAPI = "https://api.gold-api.com/price/XAU"
 DUKA = "https://datafeed.dukascopy.com/datafeed/XAUUSD/{y}/{m:02d}/{d:02d}/{h:02d}h_ticks.bi5"

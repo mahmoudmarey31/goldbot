@@ -679,6 +679,7 @@ def test_a_restart_cannot_open_the_gate_while_the_feed_is_bad():
         cfg_path.write_text(P("config.example.json").read_text())
         cfg = Config(cfg_path)
         cfg.data["twelvedata_key"] = "k"
+        cfg.data["feed_provider"] = "twelvedata"     # the gate this test is about
         store = Store(os.path.join(d, "t.sqlite"))
         bot = GoldBot(cfg, store, log=lambda m: None)
         real = feed_mod.bars_bundle
@@ -1229,6 +1230,36 @@ def test_zones_reach_the_numbered_levels():
     assert tagged, "a live zone must be in the ladder"
     assert tagged[0]["price"] == 98.5
     assert tagged[0]["kind"] == "low"
+
+
+def test_a_gold_bar_cache_is_wiped_when_the_symbol_changes():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    store.save_tf_bars("15m", [(1, 3700.0, 3710.0, 3690.0, 3705.0, 1.0)])
+    store.set("bars_symbol", "XAUUSD")
+    store.set("asia", {"high": 3830.1, "low": 3754.92})
+    store.set("trades", [{"id": 1}])
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    assert feed.ensure_symbol(store, cfg) is True
+    assert store.tf_bars("15m", 10 ** 9) is None, "a gold bar must not survive on the Nasdaq"
+    assert store.get("asia") is None
+    assert store.get("trades") == [{"id": 1}], "his ledger is not price state"
+    assert store.get("bars_symbol") == "USTEC"
+    assert feed.ensure_symbol(store, cfg) is False
+
+
+def test_a_twelve_data_key_does_not_freeze_a_yahoo_feed():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg.data["twelvedata_key"] = "leftover-key"
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    real = feed.bars_bundle
+    feed.bars_bundle = lambda *a, **k: {"_source": "yahoo", "15m": []}
+    try:
+        assert bot.feed_suspect() is False, "the yahoo feed must not be called out of step"
+    finally:
+        feed.bars_bundle = real
 
 
 def test_a_gold_calibration_is_not_used_on_the_nasdaq():
