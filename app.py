@@ -119,7 +119,15 @@ def td_usage():
             except ValueError:
                 out[name] = body[:400]
         except Exception as exc:  # noqa: BLE001
-            out[name] = {"error": repr(exc)}
+            # the provider's own words are the diagnosis: a 429 body says which
+            # limit was hit (per minute or per day) and when it resets
+            detail = None
+            try:
+                raw = exc.read() if hasattr(exc, "read") else b""
+                detail = raw.decode("utf-8", "replace")[:400]
+            except Exception:  # noqa: BLE001
+                detail = None
+            out[name] = {"error": repr(exc), "body": detail}
     return out
 
 
