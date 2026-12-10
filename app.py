@@ -95,6 +95,32 @@ def selftest(bot):
         bot.cache_only = False
 
 
+def plaintext(bot):
+    """The plan as it would go out, built and not sent.
+
+    A format check must not need a push to his phone to see the words: this
+    renders the same text do_plan would send, from the bars already in cache.
+    """
+    bot.cache_only = True
+    try:
+        from goldbot import text_ar
+        snap = bot.snapshot()
+        plan = text_ar.plan_text(bot.cfg, bot.tz, snap["quote"], snap["price_his"],
+                                 snap["lvl"]["levels"], snap["lvl"], snap["struct"],
+                                 snap["pos"], snap["calib"], crt_data=snap["crt"],
+                                 asia=snap["asia"], verdict=snap["verdict"])
+        verdict = snap.get("verdict") or {}
+        return {"ok": True, "price": round(snap["price_his"], 2),
+                "verdict": verdict.get("state"),
+                "reason": verdict.get("reason"),
+                "setups": [{"htf": r.get("htf"), "direction": r.get("direction"),
+                            "stop": r.get("stop"), "target": r.get("target")}
+                           for r in (verdict.get("setups") or [])],
+                "plan": plan}
+    finally:
+        bot.cache_only = False
+
+
 def bars_report(bot, store):
     """A live pull of every frame from this machine's address, with its gaps."""
     from collections import Counter
@@ -169,6 +195,13 @@ def make_handler(bot, store, sync, blob):
                     return self._send(404, {"ok": False, "error": "not found"})
                 try:
                     return self._send(200, bars_report(bot, store))
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/plaintext":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    return self._send(200, plaintext(bot))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/audit":
