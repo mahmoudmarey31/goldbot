@@ -396,7 +396,7 @@ def alert_text(kind, lv, price_his, tf, extra=""):
 
 
 def welcome_text(cfg, quote, price_his, calib):
-    rows = ["البوت شغال. أنا عينك على XAUUSD، مش وسواس بيديك دخول.", ""]
+    rows = ["البوت شغال. أنا عينك على %s، مش وسواس بيديك دخول." % cfg.get("symbol", "XAUUSD"), ""]
     rows.append("هبعتلك: خطة الصبح الساعة %s، تنبيه لما مستوى يتكسر أو يتعمل عليه سحب، وملخص آخر اليوم الساعة %s." % (
         cfg["plan_time"], cfg["eod_time"]))
     rows.append("")

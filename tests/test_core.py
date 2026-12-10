@@ -1,10 +1,13 @@
 """Quick checks for the maths that everything else depends on."""
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from goldbot import feed, levels, text_ar  # noqa: E402
+from goldbot import feed, levels, text_ar, zones  # noqa: E402
+from goldbot.bot import GoldBot  # noqa: E402
 from goldbot.config import Config  # noqa: E402
 from goldbot.store import Store  # noqa: E402
 
@@ -57,6 +60,7 @@ def test_calibration_state_ages_out():
 
 def test_sweep_detection():
     cfg = Config(Path("/tmp/goldbot_test_config.json"))
+    cfg.data["sweep_min_points"] = 1.0      # the wick below is 7 points by design
     lv = {"key": "1d_hi", "label": "قمة أمس", "price": 3805.0, "kind": "high",
           "weight": 4, "tf": "1d", "watch_tf": "1h", "tag": "", "n": 1}
     lvl_data = {"levels": [lv], "all": [lv]}
@@ -1172,8 +1176,79 @@ def test_a_bar_behind_makes_the_reply_say_so():
         (feed.live_price, news_mod.events) = old
 
 
+# ---------------------------------------------------------------- supply/demand
+def _zone_bars():
+    """A rally to a swing high, a fall, a down candle, then an up move that breaks it."""
+    out, t = [], 0
+    def b(o, h, l, c):
+        nonlocal t
+        t += 3600
+        out.append((t, o, h, l, c, 1.0))
+    b(100, 101, 99, 100.5)
+    b(100.5, 101.2, 100, 100.8)
+    b(100.8, 102, 100.5, 101.5)     # swing high at 102, two bars each side
+    b(101.5, 101.8, 100.2, 100.4)
+    b(100.4, 101, 99.8, 100.0)
+    b(100.0, 100.6, 98.5, 99.0)     # the last down candle: the demand zone 98.5-100.6
+    b(99.0, 100.2, 98.8, 100.0)
+    b(100.0, 102.5, 99.9, 102.2)    # closes above the swing high: structure broken up
+    b(102.2, 103.0, 102.0, 102.8)
+    b(102.8, 103.2, 102.5, 103.0)
+    return out
+
+
+def test_demand_zone_is_the_last_down_candle_before_the_break():
+    z = zones.find_zones(_zone_bars(), "1h")
+    assert len(z) == 1, z
+    assert z[0]["kind"] == "demand"
+    assert z[0]["bottom"] == 98.5 and z[0]["top"] == 100.6
+    assert z[0]["edge"] == 98.5          # the edge that kills it, not its middle
+
+
+def test_supply_zone_mirrors_the_demand_rule():
+    mirrored = [(t, 200 - o, 200 - l, 200 - h, 200 - c, v) for (t, o, h, l, c, v) in _zone_bars()]
+    z = zones.find_zones(mirrored, "1h")
+    assert len(z) == 1, z
+    assert z[0]["kind"] == "supply"
+    assert z[0]["edge"] == z[0]["top"]
+
+
+def test_a_zone_price_closed_through_is_dropped():
+    bars = _zone_bars()
+    bars.append((bars[-1][0] + 3600, 100.0, 100.2, 98.0, 98.2, 1.0))
+    left = zones.find_zones(bars, "1h")
+    # price closed below it, so it is no longer a zone he can trade from
+    assert not [z for z in left if z["kind"] == "demand"], left
+
+
+def test_zones_reach_the_numbered_levels():
+    bundle = {"1h": _zone_bars(), "1w": [], "1d": [], "4h": []}
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    lvl = levels.build_levels(bundle, cfg, 103.5)
+    tagged = [lv for lv in lvl["all"] if lv.get("tag") == "zone"]
+    assert tagged, "a live zone must be in the ladder"
+    assert tagged[0]["price"] == 98.5
+    assert tagged[0]["kind"] == "low"
+
+
+def test_a_gold_calibration_is_not_used_on_the_nasdaq():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    store.set("calibration", {"offset": 2.947, "ref_price": 3787.192, "ts": 1})
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg.data["symbol"] = "USTEC"
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    assert bot.calib() is None, "gold's offset must not land on a Nasdaq chart"
+    store.set("calibration", {"offset": 12.5, "ref_price": 26500.0, "ts": 1, "symbol": "USTEC"})
+    assert bot.calib()["offset"] == 12.5
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
+            # the feed is process-wide state: a test that builds a Nasdaq bot
+            # would otherwise leave the next test on the wrong instrument
+            feed.configure({"feed_provider": "twelvedata", "feed_symbol": "GC=F",
+                            "symbol": "XAUUSD"})
             fn()
             print("ok", name)

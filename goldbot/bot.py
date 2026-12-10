@@ -56,6 +56,7 @@ class GoldBot:
         # to the state store. Called right after a scheduled push so a restart
         # in the following minute cannot repeat that push.
         self.flush_state = None
+        feed.configure(cfg)          # which instrument this process watches
         self.tz = ZoneInfo(cfg["timezone"])
         self.tg = Telegram(cfg.token()) if cfg.token() else None
         self.stop = threading.Event()
@@ -75,7 +76,7 @@ class GoldBot:
                          "source": "bars", "ts": rows[-1][0] + 60}
         if not quote:
             raise RuntimeError("no price available from any source")
-        calib = self.store.get("calibration")
+        calib = self.calib()
         offset = float(calib.get("offset", 0.0)) if calib else 0.0
         asia = crt_mod.asia_range(bundle, self.tz,
                                   int(self.cfg.get("asia_start_hour", 2)),
@@ -240,7 +241,8 @@ class GoldBot:
         path = chart_mod.render_chart(snap["bundle"], snap["lvl"]["levels"], self.cfg,
                                       self.tz, snap["price_his"], bars_offset=snap["offset"],
                                       pos=snap["pos"], tf=tf, out=self.chart_path)
-        lines = ["XAUUSD %s | السعر %s" % (tf or self.cfg["chart_tf"], text_ar.p(snap["price_his"])),
+        lines = ["%s %s | السعر %s" % (self.cfg["symbol"], tf or self.cfg["chart_tf"],
+                                      text_ar.p(snap["price_his"])),
                  text_ar.calib_line(snap["calib"], self.cfg), ""]
         lines.extend(text_ar.levels_block(snap["lvl"]["levels"]))
         if snap.get("cache_note"):
@@ -269,7 +271,7 @@ class GoldBot:
             self.send_text(self.NO_NUMBERS, chat_id)
             return self.NO_NUMBERS
         quote = feed.live_price()
-        calib = self.store.get("calibration")
+        calib = self.calib()
         if not quote:
             self.send_text("مش لاقي سعر من الفيد دلوقتي. جرب بعد دقيقة.", chat_id)
             return
@@ -302,7 +304,7 @@ class GoldBot:
         if self.feed_suspect():
             self.send_text(self.NO_NUMBERS, chat_id)
             return self.NO_NUMBERS
-        calib = self.store.get("calibration")
+        calib = self.calib()
         pos = self.store.get("position")
         last = self.store.last_bar_ts()
         age = (time.time() - last) / 60.0 if last else None
@@ -340,10 +342,26 @@ class GoldBot:
             return False
         self.store.set("calibration", {"offset": offset, "ref_price": float(ref_price),
                                        "feed_price": float(quote["price"]),
+                                       "symbol": self.cfg["symbol"],
                                        "ts": time.time(), "method": method})
         self.send_text("تمت المعايرة. الفرق بين فيد السوق وشارتك %+.2f نقطة، وكل الأرقام من دلوقتي على مقياس شارتك."
                        % offset, chat_id)
         return True
+
+    def calib(self):
+        """His calibration, but only for the instrument it was measured on.
+
+        Gold's offset applied to a Nasdaq chart would move every level by a
+        number that means nothing, so a calibration made on another symbol (or
+        an older one that never recorded its symbol) reads as none, and the bot
+        asks for a fresh price instead of guessing.
+        """
+        calib = self.store.get("calibration")
+        if not calib:
+            return None
+        if calib.get("symbol") != self.cfg["symbol"]:
+            return None
+        return calib
 
     def do_pos(self, args, chat_id=None):
         try:
@@ -371,7 +389,7 @@ class GoldBot:
                                     "plan_verdict": current, "trail": None,
                                     "frame": self.trail_frame()})
         quote = feed.live_price()
-        calib = self.store.get("calibration")
+        calib = self.calib()
         offset = float(calib.get("offset", 0.0)) if calib else 0.0
         price_his = (quote["price"] + offset) if quote else entry
         lines = ["سجلت الصفقة. هتابعها معاك."]
@@ -789,7 +807,7 @@ class GoldBot:
                 self.send_text("مش هقفل على سعر مش مضمون. ابعت سعر الخروج: /close 3785.0", chat_id)
                 return None
             quote = feed.live_price()
-            calib = self.store.get("calibration")
+            calib = self.calib()
             offset = float(calib.get("offset", 0.0)) if calib else 0.0
             if not quote:
                 self.send_text("مش لاقي سعر عشان أقفل عليه. ابعت سعر الخروج: /close 3785.0", chat_id)
@@ -806,10 +824,17 @@ class GoldBot:
         ledger.append(trade)
         self.store.set("ledger", ledger)
         self.store.set("position", None)
-        usd = points * float(pos.get("lot", 0.01)) * float(self.cfg["usd_per_point_per_lot"])
-        rows = ["اتقفلت الصفقة (%s)." % reason,
-                "%s نقطة، حوالي %s دولار، و %.2f R." % ("%+.1f" % points, "%.2f" % abs(usd), trade["r"]),
-                "عدد الصفقات في السجل: %d" % len(ledger)]
+        per_point = float(self.cfg["usd_per_point_per_lot"] or 0)
+        usd = points * float(pos.get("lot", 0.01)) * per_point
+        if per_point:
+            rows = ["اتقفلت الصفقة (%s)." % reason,
+                    "%s نقطة، حوالي %s دولار، و %.2f R." % ("%+.1f" % points, "%.2f" % abs(usd), trade["r"]),
+                    "عدد الصفقات في السجل: %d" % len(ledger)]
+        else:
+            rows = ["اتقفلت الصفقة (%s)." % reason,
+                    "%s نقطة، و %.2f R." % ("%+.1f" % points, trade["r"]),
+                    "عدد الصفقات في السجل: %d" % len(ledger),
+                    "قيمة النقطة على العقد بتاعك لسه مش عندي، فمش هحسبلك دولار غلط."]
         if chat_id is None:
             rows.append("الرقم ده محسوب على مستوى %s، مش على تنفيذك انت. "
                         "لو قفلتها بنفسك ابعت /close والسعر وأنا أصلحه." %
@@ -1007,7 +1032,7 @@ class GoldBot:
 
         if head in ("/start", "/help"):
             quote = feed.live_price()
-            calib = self.store.get("calibration")
+            calib = self.calib()
             self.send_text(text_ar.welcome_text(self.cfg, quote,
                                                 (quote["price"] + (calib or {}).get("offset", 0.0)) if quote else None,
                                                 calib), chat_id)

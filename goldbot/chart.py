@@ -100,7 +100,9 @@ def render_chart(bundle, levels, cfg, tz, price_his, bars_offset=0.0, pos=None,
     ax.yaxis.tick_right()
     ax.yaxis.set_label_position("right")
 
-    ax.set_title("XAUUSD  %s  |  %d bars  |  broker scale" % (tf, n), color=FG, fontsize=10,
+    scale_note = "broker scale" if bars_offset else "feed scale, not calibrated yet"
+    ax.set_title("%s  %s  |  %d bars  |  %s" % (cfg.get("symbol", "XAUUSD"), tf, n, scale_note),
+                 color=FG, fontsize=10,
                  loc="left", pad=8)
     fig.tight_layout()
     fig.savefig(out, facecolor=BG, bbox_inches="tight")

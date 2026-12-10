@@ -27,11 +27,29 @@ import lzma
 import struct
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) goldbot/1.0"}
-YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F"
+YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/%s"
+
+# Which instrument the bot is watching. Gold came from Twelve Data's spot series
+# with a futures fallback. Nasdaq 100 has no free Twelve Data symbol (NDX, US100
+# and USTEC all answer "available starting with the Grow or Venture plan"), so
+# the CME E-mini future is the only feed and his calibration is the only mapping
+# onto his broker's chart.
+STATE = {"provider": "twelvedata", "feed_symbol": "GC=F", "symbol": "XAUUSD"}
+
+
+def configure(cfg):
+    """Point the feed at the instrument in the config. Called once per process."""
+    if cfg is None:
+        return STATE
+    STATE["provider"] = cfg.get("feed_provider", "twelvedata")
+    STATE["feed_symbol"] = cfg.get("feed_symbol", "GC=F")
+    STATE["symbol"] = cfg.get("symbol", "XAUUSD")
+    return STATE
 SWISS = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
 GOLDAPI = "https://api.gold-api.com/price/XAU"
 DUKA = "https://datafeed.dukascopy.com/datafeed/XAUUSD/{y}/{m:02d}/{d:02d}/{h:02d}h_ticks.bi5"
@@ -70,7 +88,9 @@ def _get(url, timeout=8, tries=2):
 
 # --------------------------------------------------------------------- quote
 def live_price():
-    """Spot XAU/USD. Returns dict(price,bid,ask,source,ts) or None."""
+    """Last price on the feed's own scale. dict(price,bid,ask,source,ts) or None."""
+    if STATE["provider"] == "yahoo":
+        return _yahoo_quote()
     try:
         data = json.loads(_get(SWISS, timeout=8, tries=2))
         for block in data:
@@ -112,10 +132,26 @@ def resample(bars, tf, anchor=0):
     return out
 
 
-def fetch_yahoo(tf):
-    """Bars in futures space for one timeframe."""
+def _yahoo_quote():
+    """The futures feed's own last price, for an instrument with no spot series."""
+    try:
+        bars, meta = fetch_yahoo("5m", with_meta=True)
+    except Exception:
+        return None
+    price = meta.get("regularMarketPrice")
+    if price is None and bars:
+        price = bars[-1][4]
+    if price is None:
+        return None
+    return {"price": float(price), "bid": float(price), "ask": float(price),
+            "source": "yahoo", "ts": time.time()}
+
+
+def fetch_yahoo(tf, symbol=None, with_meta=False):
+    """Bars in the feed's own space for one timeframe."""
     interval, rng = YF[tf]
-    url = "%s?interval=%s&range=%s" % (YAHOO, interval, rng)
+    sym = urllib.parse.quote(symbol or STATE["feed_symbol"], safe="")
+    url = "%s?interval=%s&range=%s" % (YAHOO % sym, interval, rng)
     data = json.loads(_get(url, timeout=15, tries=3))
     res = (data.get("chart", {}).get("result") or [None])[0]
     if not res:
@@ -131,6 +167,8 @@ def fetch_yahoo(tf):
         if None in (o, h, l, c):
             continue
         bars.append((int(ts), float(o), float(h), float(l), float(c), 0.0))
+    if with_meta:
+        return bars, (res.get("meta") or {})
     return bars
 
 
@@ -196,6 +234,10 @@ def level_shift(source, live_shift):
     calibrated against, so they are used raw: his offset is the only mapping.
     Only the futures feed sits on a different scale and needs aligning.
     """
+    if STATE["provider"] == "yahoo":
+        # one feed for both quote and bars: there is no second scale to align,
+        # so his calibration offset is the only mapping and nothing else moves
+        return 0.0
     if source == "td":
         return 0.0
     return float(live_shift or 0.0)
@@ -366,7 +408,7 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
                 held = store.tf_bars(tf, 10 ** 9)
                 if held:
                     raw[tf] = held
-    elif td_key and now_ts >= down_until:
+    elif STATE["provider"] == "twelvedata" and td_key and now_ts >= down_until:
         raw, failed = {}, None
         for tf in YF:                      # 5m first: the frame that decides latency
             try:
@@ -422,11 +464,11 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
     out["_newest_age_s"] = age
     out["_gap_to_spot"] = gap
     reasons = []
-    if td_key and source != "td":
+    if STATE["provider"] == "twelvedata" and td_key and source != "td":
         # the fallback feed sits on a different scale: its daily high read 3867
         # against Twelve Data's 3852 on the same day, so its levels are not his
         reasons.append("الفييد الاحتياطي شغال، ومستوياته مش على مقياس شارتك")
-    if gap is not None and abs(gap) > STRESS_GAP_POINTS:
+    if gap is not None and abs(gap) > float(cfg.get("stress_gap_points", STRESS_GAP_POINTS)):
         reasons.append("newest bar sits %.1f points from the live price" % gap)
     behind = []
     for tf, bars in raw.items():

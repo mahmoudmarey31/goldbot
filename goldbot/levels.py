@@ -30,7 +30,7 @@ def find_fvgs(bars, max_age=90, min_gap=MIN_GAP_POINTS, keep=2):
     return out[-keep * 4:]
 
 
-def build_levels(bundle, cfg, price, asia=None):
+def build_levels(bundle, cfg, price, asia=None, zones=None):
     """Return dict with numbered levels (highest price first) plus raw structure.
 
     The Asia range joins the numbered levels as its own two edges, so it is read
@@ -80,6 +80,21 @@ def build_levels(bundle, cfg, price, asia=None):
                               "فجوة FVG %s" % ("صاعدة" if up else "هابطة"),
                               mid, "fvg", 1, tf, tag="fvg"))
 
+    # supply and demand: one numbered level per live zone, at the edge that kills
+    # it, on the frame it was read from. He trades the Nasdaq between these.
+    if zones is None:
+        try:
+            from . import zones as zones_mod
+            zones = zones_mod.from_bundle(bundle, price,
+                                          per_side=int(cfg.get("zone_levels_per_side", 2)))
+        except Exception:
+            zones = []
+    for z in zones:
+        label = "منطقة طلب" if z["kind"] == "demand" else "منطقة عرض"
+        levels.append(_lv("zone_%s_%d" % (z["tf"], int(z["born"])),
+                          "%s %s" % (label, z["tf"]), z["edge"], z["break_kind"],
+                          3, z["tf"], tag="zone"))
+
     # merge levels that sit on top of each other, keeping the stronger label
     levels.sort(key=lambda lv: lv["price"])
     merged = []
@@ -100,7 +115,7 @@ def build_levels(bundle, cfg, price, asia=None):
 
     # chart selection: nearest to price, capped
     cap = int(cfg["chart_levels"])
-    nearest = sorted(merged, key=lambda lv: abs(lv["price"] - price))[:cap]
+    nearest = sorted(merged, key=lambda lv: (abs(lv["price"] - price), -lv["weight"]))[:cap]
     # The Asia edges always take a slot, even when price has walked away from
     # one of them: it is the session range he asked to see beside the CRT
     # ranges. The slots come off the levels farthest from price, so the list
@@ -112,7 +127,7 @@ def build_levels(bundle, cfg, price, asia=None):
     if len(nearest) > cap:
         forced_ids = {id(lv) for lv in forced}
         rest = sorted([lv for lv in nearest if id(lv) not in forced_ids],
-                      key=lambda lv: abs(lv["price"] - price))
+                      key=lambda lv: (abs(lv["price"] - price), -lv["weight"]))
         nearest = forced + rest[:max(0, cap - len(forced))]
     nearest.sort(key=lambda lv: -lv["price"])
     for i, lv in enumerate(nearest, start=1):
