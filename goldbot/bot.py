@@ -52,6 +52,10 @@ class GoldBot:
         # bars already on disk, because reading Telegram costs no provider credit
         # and the five-minute market cycle owns that budget
         self.cache_only = False
+        # set by the deployed entrypoint: a callable that copies the SQLite file
+        # to the state store. Called right after a scheduled push so a restart
+        # in the following minute cannot repeat that push.
+        self.flush_state = None
         self.tz = ZoneInfo(cfg["timezone"])
         self.tg = Telegram(cfg.token()) if cfg.token() else None
         self.stop = threading.Event()
@@ -1114,6 +1118,16 @@ class GoldBot:
             self.stop.wait(int(self.cfg["alert_interval_minutes"]) * 60)
 
     @staticmethod
+    def _flush_state(self):
+        cb = self.flush_state
+        if not callable(cb):
+            return
+        try:
+            cb(force=True)
+        except Exception:
+            self.log("state flush after a scheduled push failed:\n" + traceback.format_exc())
+
+    @staticmethod
     def _due(now, hhmm, window_minutes):
         try:
             target = now.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:5]),
@@ -1131,10 +1145,12 @@ class GoldBot:
                     and self._due(now, self.cfg["plan_time"], 90)):
                 self.store.set("last_plan_day", day)
                 self.safe(self.do_plan)
+                self._flush_state()
             if (self.cfg["send_eod"] and self.store.get("last_eod_day") != day
                     and self._due(now, self.cfg["eod_time"], 120)):
                 self.store.set("last_eod_day", day)
                 self.safe(self.do_eod)
+                self._flush_state()
 
     def poll_loop(self):
         offset = self.store.get("tg_offset")

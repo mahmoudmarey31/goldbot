@@ -178,6 +178,7 @@ def main():
     sync = StateSync(str(DB), blob, every=int(os.environ.get("STATE_SYNC_SECONDS", "60")), log=log)
     sync.start()
     bot = GoldBot(cfg, store, log=lambda m: print("[bot] %s" % m, flush=True))
+    bot.flush_state = sync.flush
     port = int(os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(bot, store, sync, blob))
     threading.Thread(target=server.serve_forever, daemon=True).start()
