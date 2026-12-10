@@ -56,6 +56,98 @@ KEEP_ON_SYMBOL_CHANGE = ("tg_offset", "last_plan_day", "last_eod_day", "trades",
                          "position", "week", "review", "trade")
 
 
+PROBE = [
+    ("yahoo_nq", "https://query1.finance.yahoo.com/v8/finance/chart/NQ%3DF?interval=5m&range=1d"),
+    ("yahoo_ndx", "https://query1.finance.yahoo.com/v8/finance/chart/%5ENDX?interval=5m&range=1d"),
+    ("cnbc_ndx", "https://quote.cnbc.com/quote-html-webservice/quote.htm?symbols=.NDX&requestMethod=quick&noform=1&partnerId=2&fund=1&exthrs=1&output=json"),
+    ("tv_nq", "https://scanner.tradingview.com/symbol?symbol=CME_MINI%3ANQ1%21&fields=close,change"),
+    ("jina_yahoo_nq", "https://r.jina.ai/https://query1.finance.yahoo.com/v8/finance/chart/NQ%3DF?interval=5m&range=1d"),
+    ("stooq_nq_quote", "https://stooq.com/q/l/?s=nq.f&f=sd2t2ohlcv&e=csv"),
+    ("stooq_nq_daily", "https://stooq.com/q/d/l/?s=nq.f&i=d"),
+    ("nasdaq_ndx", "https://api.nasdaq.com/api/quote/NDX/info?assetclass=index"),
+    ("fmp_demo", "https://financialmodelingprep.com/api/v3/quote/%5ENDX?apikey=demo"),
+    ("av_demo", "https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=QQQ&apikey=demo"),
+    ("td_nokey", "https://api.twelvedata.com/price?symbol=NDX"),
+    ("finnhub_demo", "https://finnhub.io/api/v1/quote?symbol=QQQ&token=demo"),
+]
+
+
+def probe_sources():
+    """Ask each free source for a Nasdaq number from this machine's address."""
+    out = []
+    for name, url in PROBE:
+        row = {"source": name, "url": url, "ok": False, "status": None, "value": None,
+               "note": None}
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                row["status"] = resp.status
+                body = resp.read(4000).decode("utf-8", "replace")
+            row["ok"] = True
+            row["note"] = body[:220].replace("\n", " ")
+            row["value"] = _probe_value(name, body)
+        except urllib.error.HTTPError as exc:
+            row["status"] = exc.code
+            row["note"] = str(exc)
+        except Exception as exc:  # noqa: BLE001
+            row["note"] = "%s: %s" % (type(exc).__name__, exc)
+        out.append(row)
+    return out
+
+
+def _probe_value(name, body):
+    """The last price out of a probe body, or None."""
+    try:
+        if name.startswith("jina_yahoo"):
+            start = body.find('{"chart"')
+            if start < 0:
+                return None
+            body = body[start:]
+        if name.startswith("yahoo") or name.startswith("jina_yahoo"):
+            data = json.loads(body)
+            res = (data.get("chart", {}).get("result") or [None])[0] or {}
+            meta = res.get("meta") or {}
+            if meta.get("regularMarketPrice") is not None:
+                return meta["regularMarketPrice"]
+            closes = ((res.get("indicators", {}).get("quote") or [{}])[0].get("close") or [])
+            for value in reversed(closes):
+                if value is not None:
+                    return value
+            return None
+        if name in ("stooq_nq_quote", "stooq_ndx_quote"):
+            line = body.strip().splitlines()[-1]
+            parts = line.split(",")
+            return float(parts[6]) if len(parts) > 6 else line
+        if name == "stooq_nq_daily":
+            line = body.strip().splitlines()[-1]
+            return float(line.split(",")[4])
+        if name == "cnbc_ndx":
+            data = json.loads(body)
+            rows = (data.get("QuickQuoteResult") or {}).get("QuickQuote") or []
+            return rows[0].get("last") if rows else None
+        if name == "tv_nq":
+            data = json.loads(body)
+            return data.get("close")
+        if name == "nasdaq_ndx":
+            data = json.loads(body)
+            return ((data.get("data") or {}).get("primaryData") or {}).get("lastSalePrice")
+        if name == "fmp_demo":
+            data = json.loads(body)
+            return data[0].get("price") if isinstance(data, list) and data else body[:120]
+        if name == "av_demo":
+            data = json.loads(body)
+            return ((data.get("Global Quote") or {}).get("05. price"))
+        if name == "td_nokey":
+            data = json.loads(body)
+            return data.get("price") or data.get("message")
+        if name == "finnhub_demo":
+            data = json.loads(body)
+            return data.get("c") or data
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def ensure_symbol(store, cfg):
     """Wipe the bar cache when the stored one belongs to another instrument.
 

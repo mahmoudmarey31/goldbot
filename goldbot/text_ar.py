@@ -433,7 +433,7 @@ def news_text(event, when):
     rows.insert(0, dir_line(None, "الخبر بيضرب في الاتجاهين، مفيش جهة قبل ما يطلع"))
     if event.get("forecast") or event.get("previous"):
         rows.append("المتوقع %s | السابق %s" % (event.get("forecast") or "-", event.get("previous") or "-"))
-    rows.append("أخبار زي دي بتحرك الذهب بعنف في ثواني. أحسن حاجة إنك تكون بره السوق أو بحجم صغير.")
+    rows.append("أخبار زي دي بتحرك السوق بعنف في ثواني. أحسن حاجة إنك تكون بره السوق أو بحجم صغير.")
     return "\n".join(rows)
 
 
@@ -936,5 +936,5 @@ def news_bundle(events, when):
              for e in events if e.get("forecast") or e.get("previous")]
     if facts:
         rows.append(" | ".join(facts))
-    rows.append("أخبار زي دي بتحرك الذهب بعنف في ثواني. أحسن حاجة إنك تكون بره السوق أو بحجم صغير.")
+    rows.append("أخبار زي دي بتحرك السوق بعنف في ثواني. أحسن حاجة إنك تكون بره السوق أو بحجم صغير.")
     return "\n".join(rows)

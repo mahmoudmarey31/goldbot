@@ -117,6 +117,14 @@ def make_handler(bot, store, sync, blob):
                     key = part[2:]
             if path in ("/", "/health"):
                 return self._send(200, health(bot, store, sync))
+            if path == "/feedtest":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    from goldbot import feed as feed_mod
+                    return self._send(200, {"ok": True, "sources": feed_mod.probe_sources()})
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path in ("/selftest", "/chart.png"):
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})

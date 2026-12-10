@@ -142,6 +142,23 @@ class GoldBot:
     NO_NUMBERS = ("الداتا مش متسقة دلوقتي، مش هبعت أرقام مش مضمونة.\n"
                   "هبعتلك أول ما الفيد يرجع يتظبط.")
 
+    def no_numbers(self, chat_id=None, scheduled=False):
+        """Say it once, and never from a scheduled push.
+
+        He was getting the same line on every retry; the log is the record, the
+        chat is not the place for a status he cannot act on.
+        """
+        if scheduled:
+            self.log("skipped: feed out of step")
+            return self.NO_NUMBERS
+        now = time.time()
+        if now - float(self.store.get("no_numbers_ts") or 0) < 6 * 3600:
+            self.log("no-numbers line suppressed (sent within six hours)")
+            return self.NO_NUMBERS
+        self.store.set("no_numbers_ts", now)
+        self.send_text(self.NO_NUMBERS, chat_id)
+        return self.NO_NUMBERS
+
     def feed_suspect(self):
         """True when no number from the feed may be quoted to him right now.
 
@@ -167,9 +184,7 @@ class GoldBot:
         snap = self.snapshot()
         if self.feed_suspect():
             # a plan built on the wrong scale is worse than no plan
-            self.send_text(self.NO_NUMBERS, chat_id)
-            self.log("plan skipped: feed out of step")
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id, scheduled=True)
         text = text_ar.plan_text(self.cfg, self.tz, snap["quote"], snap["price_his"],
                                  snap["lvl"]["levels"], snap["lvl"], snap["struct"],
                                  snap["pos"], snap["calib"], crt_data=snap["crt"],
@@ -184,9 +199,7 @@ class GoldBot:
 
     def do_eod(self, chat_id=None):
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            self.log("eod skipped: feed out of step")
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id, scheduled=True)
         snap = self.snapshot()
         text = text_ar.eod_text(self.cfg, self.tz, snap["quote"], snap["price_his"],
                                 snap["bundle"], snap["pos"], snap["calib"],
@@ -236,8 +249,7 @@ class GoldBot:
 
     def do_chart(self, chat_id=None, tf=None):
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id)
         snap = self.snapshot()
         path = chart_mod.render_chart(snap["bundle"], snap["lvl"]["levels"], self.cfg,
                                       self.tz, snap["price_his"], bars_offset=snap["offset"],
@@ -254,8 +266,7 @@ class GoldBot:
     def do_direction(self, chat_id=None):
         """Answer the one question he keeps asking: بيع ولا شرا, in the short shape."""
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id)
         snap = self.snapshot()
         rows = text_ar.signal_block(snap.get("verdict"), snap.get("crt"), snap["price_his"],
                                     snap["lvl"]["levels"])
@@ -269,8 +280,7 @@ class GoldBot:
 
     def do_price(self, chat_id=None):
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id)
         quote = feed.live_price()
         calib = self.calib()
         if not quote:
@@ -289,8 +299,7 @@ class GoldBot:
 
     def do_levels(self, chat_id=None):
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id)
         snap = self.snapshot()
         lines = ["المستويات على مقياس شارتك، والسعر دلوقتي %s:" % text_ar.p(snap["price_his"]), ""]
         lines.extend(text_ar.levels_block(snap["lvl"]["levels"]))
@@ -303,8 +312,7 @@ class GoldBot:
 
     def do_status(self, chat_id=None):
         if self.feed_suspect():
-            self.send_text(self.NO_NUMBERS, chat_id)
-            return self.NO_NUMBERS
+            return self.no_numbers(chat_id)
         calib = self.calib()
         pos = self.store.get("position")
         last = self.store.last_bar_ts()
@@ -1123,7 +1131,16 @@ class GoldBot:
             return fn()
         except Exception:
             self.log("error:\n" + traceback.format_exc())
+            # One apology an hour at most, and none at all while the feed is
+            # down: he read the same line three times in seven minutes, which
+            # is worse than silence. The log keeps the trace.
             try:
+                if self.feed_suspect():
+                    return None
+                now = time.time()
+                if now - float(self.store.get("error_notice_ts") or 0) < 3600:
+                    return None
+                self.store.set("error_notice_ts", now)
                 self.send_text("حصلت مشكلة وأنا بجهز الرد. جرب تاني بعد شوية.", chat_id)
             except Exception:
                 pass
