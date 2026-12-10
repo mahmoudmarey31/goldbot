@@ -147,8 +147,15 @@ def make_handler(bot, store, sync, blob):
             if not persist.looks_healthy(data):
                 return self._send(400, {"ok": False, "error": "not a database"})
             blob.save(data)
-            return self._send(200, {"ok": True, "bytes": len(data),
-                                    "note": "saved; restart to load it"})
+            self._send(200, {"ok": True, "bytes": len(data),
+                             "note": "saved; restarting to load it"})
+            # the state only loads at boot, so exit once the answer is out:
+            # Render restarts the service and the new process restores this copy
+            def bounce():
+                time.sleep(1.5)
+                os._exit(0)
+            threading.Thread(target=bounce, daemon=True).start()
+            return None
 
         def log_message(self, fmt, *args):
             return
