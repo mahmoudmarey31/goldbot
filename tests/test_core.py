@@ -1322,6 +1322,25 @@ def test_uncalibrated_messages_carry_the_feed_scale_tag_once():
     assert bot.tagged("x") == "x"
 
 
+def test_button_taps_from_a_foreign_chat_are_ignored():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg.data["chat_id"] = 111
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    class TG:
+        def answer_callback(self, *a, **k): return {"ok": True}
+    bot.tg = TG()
+    seen = []
+    bot.apply_calibration = lambda *a, **k: seen.append(a)
+    bot.handle_update({"callback_query": {"id": "1", "data": "calib:26000",
+                                          "message": {"chat": {"id": 222}}}})
+    assert seen == []
+    bot.handle_update({"callback_query": {"id": "2", "data": "calib:26000",
+                                          "message": {"chat": {"id": 111}}}})
+    assert len(seen) == 1
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

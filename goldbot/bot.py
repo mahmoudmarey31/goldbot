@@ -1015,6 +1015,10 @@ class GoldBot:
             data = cq.get("data") or ""
             chat_id = ((cq.get("message") or {}).get("chat") or {}).get("id")
             self.tg.answer_callback(cq["id"])
+            configured = self.cfg.get("chat_id")
+            if not configured or chat_id is None or int(configured) != int(chat_id):
+                self.log("ignored button tap from foreign chat %s" % chat_id)
+                return
             if data.startswith("calib:"):
                 value = data.split(":", 1)[1]
                 if value == "no":
