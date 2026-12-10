@@ -531,6 +531,9 @@ SETTLE_SECONDS = 15 * 60
 TD_BACKOFF_SECONDS = 3 * 60   # do not hammer a provider that is refusing
 FUTURES_BACKOFF_SECONDS = 5 * 60   # the futures fallback 429s when hit every cycle
 TD_MINUTE_CAP = 7             # twelve data allows 8 a minute; keep one spare
+TD_DAILY_CAP = 800            # the free plan's day, counted in UTC like the provider
+TD_PUSH_RESERVE = 30          # credits held back so the 08:00 plan and 22:00 EOD always fit
+PUSH_CALLERS = ("plan", "eod")   # the only callers allowed to spend the reserve
 
 
 class BudgetDeferred(Exception):
@@ -538,26 +541,41 @@ class BudgetDeferred(Exception):
 SETTLE_FRAMES = ("1h", "4h", "1d", "1w")
 
 
-def _settling(tf, rows, now_ts):
-    """True when the newest closed bar is young enough to still change."""
+def _settling(tf, rows, now_ts, store=None):
+    """True once, when a higher frame's bar is old enough to be final.
+
+    A bar can be revised in the minutes after it closes, so the frame is read
+    again once the revision window has passed. Before that the bar is used as it
+    stands, and after that one re-read it is trusted: refetching it on every
+    five-minute cycle cost three credits a boundary for the same answer.
+    """
     if tf not in SETTLE_FRAMES or not rows:
         return False
     newest = max(int(r[0]) for r in rows)
-    return (now_ts - (newest + TF_SECONDS[tf])) < SETTLE_SECONDS
+    age = now_ts - (newest + TF_SECONDS[tf])
+    if age < SETTLE_SECONDS:
+        return False
+    if store is not None and not hasattr(store, "get"):
+        return False
+    if store is not None and store.get("settled_%s" % tf) == newest:
+        return False
+    if store is not None:
+        store.set("settled_%s" % tf, newest)
+    return True
 
 
-def _bars_for(store, tf, source, fetch, now_ts=None):
+def _bars_for(store, tf, source, fetch, now_ts=None, caller="cycle"):
     """Cached bars for one timeframe, kept apart per source."""
     now_ts = now_ts or time.time()
     key = "%s|%s" % (tf, source)
     cached = store.tf_bars(key, CACHE_TTL[tf])
     hit = cached is not None and _is_current(tf, cached, now_ts)
-    if hit and _settling(tf, cached, now_ts):
+    if hit and _settling(tf, cached, now_ts, store):
         hit = False
     if hit:
         _trace(store, tf, source, False, cached, now_ts)
         return cached
-    if source == "td" and not _td_take(store, now_ts):
+    if source == "td" and not _td_take(store, now_ts, caller):
         # our own minute budget is spent. A frame we already hold is still true
         # and still twelve data, so serve it even if it is a bar old: taking a
         # 429 here would throw the whole bundle onto the fallback and silence
@@ -585,10 +603,51 @@ def _is_minute_cap(exc):
     return "429" in text or "current minute" in text
 
 
-def _td_take(store, now_ts):
+def _td_day(now_ts):
+    return datetime.utcfromtimestamp(now_ts).strftime("%Y-%m-%d")
+
+
+def td_ledger(store, now_ts=None):
+    """Today's twelve data spend, by frame and by caller, in UTC like the provider."""
+    now_ts = now_ts or time.time()
+    led = store.get("td_credits") or {}
+    if led.get("day") != _td_day(now_ts):
+        led = {"day": _td_day(now_ts), "total": 0, "frames": {}, "callers": {}}
+    led.setdefault("total", 0)
+    led.setdefault("frames", {})
+    led.setdefault("callers", {})
+    return led
+
+
+def td_spend(store, tf, caller, now_ts=None, n=1):
+    """Count one credit against the day. Every attempt the provider sees is one."""
+    now_ts = now_ts or time.time()
+    led = td_ledger(store, now_ts)
+    led["total"] = int(led.get("total") or 0) + n
+    led["frames"][tf] = int(led["frames"].get(tf) or 0) + n
+    led["callers"][caller] = int(led["callers"].get(caller) or 0) + n
+    store.set("td_credits", led)
+    return led
+
+
+def _paid(fetch, store, tf, caller, now_ts):
+    """A fetch that costs a credit: the ledger is written even when it fails."""
+    def run():
+        try:
+            return fetch()
+        finally:
+            td_spend(store, tf, caller, now_ts)
+    return run
+
+
+def _td_take(store, now_ts, caller="cycle"):
     """Reserve one twelve data credit in the current minute."""
     if not hasattr(store, "get") or not hasattr(store, "set"):
         return True                      # a stub store tracks nothing
+    led = td_ledger(store, now_ts)
+    cap = TD_DAILY_CAP - (0 if caller in PUSH_CALLERS else TD_PUSH_RESERVE)
+    if int(led.get("total") or 0) >= cap:
+        return False                     # the day is spent: a push keeps its reserve
     slot = store.get("td_minute") or {}
     ts = int(now_ts or time.time())
     if not slot or ts - int(slot.get("ts") or 0) >= 60:
@@ -614,7 +673,7 @@ def _trace(store, tf, source, refetched, rows, now_ts):
         pass
 
 
-def bars_bundle(store, cfg, now_ts=None, cache_only=False):
+def bars_bundle(store, cfg, now_ts=None, cache_only=False, caller="cycle"):
     """Dict of timeframe -> completed bars, already shifted onto the spot scale.
 
     Also carries '_shift' (the futures-to-spot shift applied) and '_quote'.
@@ -651,7 +710,9 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
         raw, failed = {}, None
         for tf in YF:                      # 5m first: the frame that decides latency
             try:
-                raw[tf] = _bars_for(store, tf, "td", lambda tf=tf: fetch_td(tf, td_key), now_ts)
+                raw[tf] = _bars_for(store, tf, "td",
+                                    _paid(lambda tf=tf: fetch_td(tf, td_key), store, tf,
+                                          caller, now_ts), now_ts, caller)
             except Exception as exc:  # noqa: BLE001
                 failed = exc
                 break

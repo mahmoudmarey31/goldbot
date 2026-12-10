@@ -95,7 +95,7 @@ def selftest(bot):
         bot.cache_only = False
 
 
-def td_usage():
+def td_usage(store):
     """Today's Twelve Data credits and this key's limits, straight from the provider.
 
     /api_usage and /account cost no credits; probe_5m costs one if the key still
@@ -106,7 +106,15 @@ def td_usage():
     key = (os.environ.get("TWELVEDATA_KEY") or "").strip()
     if not key:
         return {"ok": False, "error": "no TWELVEDATA_KEY in the environment"}
-    out = {"ok": True}
+    led = feed_mod.td_ledger(store)
+    out = {"ok": True,
+           "credits": {"day": led.get("day"), "used": led.get("total"),
+                       "cap": feed_mod.TD_DAILY_CAP,
+                       "reserve_for_pushes": feed_mod.TD_PUSH_RESERVE,
+                       "left_for_cycles": max(0, feed_mod.TD_DAILY_CAP
+                                              - feed_mod.TD_PUSH_RESERVE
+                                              - int(led.get("total") or 0)),
+                       "by_frame": led.get("frames"), "by_caller": led.get("callers")}}
     for name, url in (
             ("api_usage", "https://api.twelvedata.com/api_usage?apikey=%s" % key),
             ("account", "https://api.twelvedata.com/account?apikey=%s" % key),
@@ -171,7 +179,7 @@ def bars_report(bot, store):
     """A live pull of every frame from this machine's address, with its gaps."""
     from collections import Counter
     from goldbot import feed as feed_mod
-    bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=False)
+    bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=False, caller="probe")
     frames = {}
     for tf in ("5m", "15m", "1h", "4h", "1d", "1w"):
         rows = bundle.get(tf) or []
@@ -247,7 +255,7 @@ def make_handler(bot, store, sync, blob):
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
                 try:
-                    return self._send(200, td_usage())
+                    return self._send(200, td_usage(store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/plaintext":

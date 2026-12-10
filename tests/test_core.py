@@ -610,7 +610,8 @@ def test_the_crt_fires_when_candle_two_closes_not_a_candle_later():
     assert not rungs or not rungs[0]["complete"], rungs
 
 
-def test_a_freshly_closed_higher_frame_is_refetched_not_trusted():
+def test_a_higher_frame_is_read_at_its_boundary_and_once_after_the_revision_window():
+    """Two reads a boundary, not one every cycle: a revised bar is caught once."""
     import tempfile, os
     from goldbot import feed
     from goldbot.store import Store
@@ -626,15 +627,15 @@ def test_a_freshly_closed_higher_frame_is_refetched_not_trusted():
 
         feed._bars_for(store, "1h", "td", fetch, now)
         assert len(calls) == 1, calls
-        # the bar that closed a minute ago may still be revised: refetch it
         feed._bars_for(store, "1h", "td", fetch, now + 60)
+        feed._bars_for(store, "1h", "td", fetch, now + 300)
+        assert len(calls) == 1, calls
+        feed._bars_for(store, "1h", "td", fetch, now + 16 * 60)
         assert len(calls) == 2, calls
-        # well past the settle window the cache is trusted again
-        feed._bars_for(store, "1h", "td", fetch, now + 20 * 60)
+        feed._bars_for(store, "1h", "td", fetch, now + 21 * 60)
         assert len(calls) == 2, calls
-        # the settle rule is for higher frames only; a 5m close is final enough
         assert feed._settling("5m", [(now - 300, 1, 2, 0.5, 1.5, 10)], now) is False
-        assert feed._settling("1h", [(now - 3600, 1, 2, 0.5, 1.5, 10)], now) is True
+        assert feed._settling("1h", [(now - 3600, 1, 2, 0.5, 1.5, 10)], now + 16 * 60) is True
 
 
 def test_every_level_bearing_reply_checks_the_feed_first():
@@ -1447,7 +1448,7 @@ def test_the_viewer_never_gets_his_trade_or_results():
     seen = []
     verdict = {"state": "wait", "lines": []}
 
-    def snap():
+    def snap(*a, **k):
         pos = None if bot.viewer_mode else store.get("position")
         return {"quote": {"price": 26350.0}, "price_his": 26350.0, "pos": pos, "calib": None,
                 "bundle": {"1d": []}, "lvl": {"levels": []}, "struct": {}, "crt": {"rungs": []},
@@ -1743,6 +1744,88 @@ def test_a_spent_daily_budget_backs_off_to_the_next_utc_midnight():
         "were used, with the current limit being 800."))
     assert feed._is_daily_cap(RuntimeError("twelvedata: 429 per minute")) is False
     assert feed._is_daily_cap(RuntimeError("twelvedata: no bars for 1h")) is False
+
+
+def test_the_credit_ledger_counts_every_attempt_by_frame_and_caller():
+    from goldbot import feed
+
+    class FakeStore:
+        def __init__(self):
+            self.data = {}
+
+        def get(self, k, default=None):
+            return self.data.get(k, default)
+
+        def set(self, k, v):
+            self.data[k] = v
+
+    now = 1796930400
+    store = FakeStore()
+    feed.td_spend(store, "5m", "cycle", now)
+    feed.td_spend(store, "5m", "cycle", now)
+    feed.td_spend(store, "1h", "plan", now)
+    led = feed.td_ledger(store, now)
+    assert led["total"] == 3, led
+    assert led["frames"] == {"5m": 2, "1h": 1}, led
+    assert led["callers"] == {"cycle": 2, "plan": 1}, led
+    paid = feed._paid(lambda: (_ for _ in ()).throw(RuntimeError("429")), store, "15m", "cycle", now)
+    try:
+        paid()
+    except RuntimeError:
+        pass
+    assert feed.td_ledger(store, now)["total"] == 4, feed.td_ledger(store, now)
+    assert feed.td_ledger(store, now + 86400)["total"] == 0
+
+
+def test_the_day_cap_keeps_a_reserve_for_the_plan_and_the_eod():
+    from goldbot import feed
+
+    class FakeStore:
+        def __init__(self, total):
+            self.data = {"td_credits": {"day": feed._td_day(1796930400), "total": total,
+                                        "frames": {}, "callers": {}}}
+
+        def get(self, k, default=None):
+            return self.data.get(k, default)
+
+        def set(self, k, v):
+            self.data[k] = v
+
+    now = 1796930400
+    near = FakeStore(feed.TD_DAILY_CAP - feed.TD_PUSH_RESERVE)
+    assert feed._td_take(near, now, "cycle") is False
+    assert feed._td_take(near, now, "command") is False
+    assert feed._td_take(near, now, "plan") is True
+    assert feed._td_take(near, now, "eod") is True
+    spent = FakeStore(feed.TD_DAILY_CAP)
+    assert feed._td_take(spent, now, "plan") is False
+    fresh = FakeStore(0)
+    assert feed._td_take(fresh, now, "cycle") is True
+
+
+def test_a_higher_frame_is_reread_once_after_its_revision_window():
+    from goldbot import feed
+
+    class FakeStore:
+        def __init__(self):
+            self.data = {}
+
+        def get(self, k, default=None):
+            return self.data.get(k, default)
+
+        def set(self, k, v):
+            self.data[k] = v
+
+    hour = feed.TF_SECONDS["1h"]
+    newest = 1796929200
+    rows = [(newest, 1, 2, 0, 1, 1)]
+    store = FakeStore()
+    just_closed = newest + hour + 60
+    assert feed._settling("1h", rows, just_closed, store) is False
+    after = newest + hour + feed.SETTLE_SECONDS + 60
+    assert feed._settling("1h", rows, after, store) is True
+    assert feed._settling("1h", rows, after + 300, store) is False
+    assert feed._settling("5m", rows, after, store) is False
 
 
 if __name__ == "__main__":

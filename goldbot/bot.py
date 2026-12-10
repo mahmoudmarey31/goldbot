@@ -79,8 +79,9 @@ class GoldBot:
         self.chart_path = os.path.join(self.data_dir, "last_chart.png")
 
     # ------------------------------------------------------------------ data
-    def snapshot(self):
-        bundle = feed.bars_bundle(self.store, self.cfg, cache_only=self.cache_only)
+    def snapshot(self, caller="command"):
+        bundle = feed.bars_bundle(self.store, self.cfg, cache_only=self.cache_only,
+                                  caller=caller)
         quote = feed.live_price()
         if not quote:
             last = self.store.last_bar_ts()
@@ -265,7 +266,7 @@ class GoldBot:
         return text
 
     def _plan_one(self, chat_id=None):
-        snap = self.snapshot()
+        snap = self.snapshot("plan")
         if self.feed_suspect():
             # a plan built on the wrong scale is worse than no plan
             return self.no_numbers(chat_id, scheduled=True)
@@ -298,7 +299,7 @@ class GoldBot:
         return text
 
     def _eod_one(self, chat_id=None, clear=True):
-        snap = self.snapshot()
+        snap = self.snapshot("eod")
         events = self.store.get("today_events", []) or []
         if self.viewer_mode:
             events = [e for e in events if not str(e).startswith("near_")]
@@ -652,7 +653,7 @@ class GoldBot:
             return 0
         self.news_check()
         try:
-            snap = self.snapshot()
+            snap = self.snapshot("cycle")
         except Exception as exc:  # noqa: BLE001
             # a cycle with no bars is a hold, not silence: it is logged where
             # /audit can show it, and he hears the reason once per episode
@@ -1369,7 +1370,8 @@ class GoldBot:
     def bars_loop(self):
         while not self.stop.is_set():
             try:
-                feed.warm_cache(self.store, self.cfg)
+                if self.cfg.get("feed_provider") != "twelvedata":
+                    feed.warm_cache(self.store, self.cfg)
             except Exception:
                 self.log("bars refresh failed:\n" + traceback.format_exc())
             self.stop.wait(int(self.cfg["bars_refresh_minutes"]) * 60)
