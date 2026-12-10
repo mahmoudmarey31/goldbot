@@ -118,7 +118,7 @@ class GoldBot:
                 "verdict": verdict, "blackout": blackout}
 
     # --------------------------------------------------------------- sending
-    SCALE_TAG = "المستويات على سكيل الفيد (ناسداك)، مش على شارتك. معايره لما تبعتلي سعرك."
+    SCALE_TAG = "المستويات على سكيل الفيد، مش على شارتك. ابعتلي السعر اللي على شارت Exness وأنا أعاير."
 
     def tagged(self, text):
         """Until he calibrates, every message says its numbers are not on his chart."""

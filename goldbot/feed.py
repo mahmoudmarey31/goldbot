@@ -54,7 +54,7 @@ def configure(cfg):
 
 
 KEEP_ON_SYMBOL_CHANGE = ("tg_offset", "last_plan_day", "last_eod_day", "trades", "ledger",
-                         "position", "week", "review", "trade")
+                         "position", "week", "review", "trade", "viewers")
 
 
 PROBE = [

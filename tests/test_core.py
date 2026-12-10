@@ -1224,12 +1224,53 @@ def test_a_zone_price_closed_through_is_dropped():
 
 def test_zones_reach_the_numbered_levels():
     bundle = {"1h": _zone_bars(), "1w": [], "1d": [], "4h": []}
-    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg = _nasdaq_cfg()
     lvl = levels.build_levels(bundle, cfg, 103.5)
     tagged = [lv for lv in lvl["all"] if lv.get("tag") == "zone"]
     assert tagged, "a live zone must be in the ladder"
     assert tagged[0]["price"] == 98.5
     assert tagged[0]["kind"] == "low"
+
+
+def _nasdaq_cfg():
+    """The dormant Nasdaq profile, switched on the way he would: one symbol setting."""
+    import json, tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "config.json")
+    with open(path, "w") as fh:
+        json.dump({"symbol": "USTEC"}, fh)
+    return Config(path)
+
+
+def test_the_symbol_alone_picks_gold_or_nasdaq():
+    import json, tempfile
+    gold = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    assert gold["symbol"] == "XAUUSD" and gold["feed_provider"] == "twelvedata"
+    assert gold["approach_points"] == 8.0 and gold["zone_levels_per_side"] == 0
+    assert gold["usd_per_point_per_lot"] == 100.0 and gold["calibration_sane_band"] == 120.0
+    nq = _nasdaq_cfg()
+    assert nq["feed_provider"] == "cnbc" and nq["feed_symbol"] == "@ND.1"
+    assert nq["approach_points"] == 56.0 and nq["zone_levels_per_side"] == 2
+    for name in ("config.json", "config.render.json"):
+        raw = json.loads((Path(__file__).resolve().parents[1] / name).read_text())
+        assert raw["symbol"] == "XAUUSD", name
+        assert "feed_provider" not in raw and "approach_points" not in raw, name
+
+
+def test_going_back_to_gold_drops_nasdaq_prices_and_calibration_but_keeps_viewers_and_trades():
+    import tempfile
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    store.set("bars_symbol", "USTEC")
+    store.set("calibration", {"offset": -4.5, "symbol": "USTEC", "ts": 1})
+    store.set("viewers", [222])
+    store.set("ledger", [{"points": 3}])
+    gold = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    assert feed.ensure_symbol(store, gold) is True
+    assert store.get("calibration") is None
+    assert store.get("viewers") == [222] and store.get("ledger") == [{"points": 3}]
+    bot = GoldBot(gold, store, log=lambda m: None)
+    assert bot.calib() is None
 
 
 def test_a_gold_bar_cache_is_wiped_when_the_symbol_changes():
@@ -1239,7 +1280,7 @@ def test_a_gold_bar_cache_is_wiped_when_the_symbol_changes():
     store.set("bars_symbol", "XAUUSD")
     store.set("asia", {"high": 3830.1, "low": 3754.92})
     store.set("trades", [{"id": 1}])
-    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg = _nasdaq_cfg()
     assert feed.ensure_symbol(store, cfg) is True
     assert store.tf_bars("15m", 10 ** 9) is None, "a gold bar must not survive on the Nasdaq"
     assert store.get("asia") is None
@@ -1251,7 +1292,7 @@ def test_a_gold_bar_cache_is_wiped_when_the_symbol_changes():
 def test_a_twelve_data_key_does_not_freeze_a_yahoo_feed():
     d = tempfile.mkdtemp()
     store = Store(os.path.join(d, "goldbot.sqlite"))
-    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg = _nasdaq_cfg()
     cfg.data["twelvedata_key"] = "leftover-key"
     bot = GoldBot(cfg, store, log=lambda m: None)
     real = feed.bars_bundle
@@ -1265,7 +1306,7 @@ def test_a_twelve_data_key_does_not_freeze_a_yahoo_feed():
 def test_nothing_is_pushed_until_the_nasdaq_is_calibrated():
     d = tempfile.mkdtemp()
     store = Store(os.path.join(d, "goldbot.sqlite"))
-    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg = _nasdaq_cfg()
     sent = []
     cfg.data["require_calibration"] = True
     bot = GoldBot(cfg, store, log=lambda m: None)
@@ -1313,7 +1354,7 @@ def test_a_gold_calibration_is_not_used_on_the_nasdaq():
 def test_uncalibrated_messages_carry_the_feed_scale_tag_once():
     d = tempfile.mkdtemp()
     store = Store(os.path.join(d, "goldbot.sqlite"))
-    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg = _nasdaq_cfg()
     bot = GoldBot(cfg, store, log=lambda m: None)
     assert bot.pushes_gated() is False
     t = bot.tagged("x")
