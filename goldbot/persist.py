@@ -75,11 +75,13 @@ class PgBlob:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO %s (id, bytes, updated_at) VALUES ('live', %s, now()) "
-                    "ON CONFLICT (id) DO UPDATE SET bytes = EXCLUDED.bytes, "
-                    "updated_at = EXCLUDED.updated_at" % self.table,
-                    (psycopg2.Binary(data),))
+                # the table name is concatenated, not %-formatted: a second %s
+                # in the same string made psycopg2 read the query as a format
+                # with a missing argument, so every save failed
+                sql = ("INSERT INTO " + self.table + " (id, bytes, updated_at) "
+                       "VALUES ('live', %s, now()) ON CONFLICT (id) DO UPDATE "
+                       "SET bytes = EXCLUDED.bytes, updated_at = EXCLUDED.updated_at")
+                cur.execute(sql, (psycopg2.Binary(data),))
             conn.commit()
         finally:
             conn.close()
