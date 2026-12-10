@@ -712,18 +712,20 @@ class GoldBot:
                                              snap["bundle"], snap.get("offset") or 0.0,
                                              rungs=(snap.get("crt") or {}).get("rungs"), need_crt=True)
                     if priority == "zone" else None)
+            tied = (text_ar.zone_crt_tie(cluster, snap["price_his"], (snap.get("crt") or {}).get("rungs"))
+                    if priority == "zone" else None)
             if hold:
                 held.append((hold, log_line,
                              text_ar.zone_alert(cluster, snap["price_his"],
-                                                snap["lvl"]["levels"], time.time()),
-                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"]),
+                                                snap["lvl"]["levels"], time.time(), rung=tied),
+                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"], rung=tied),
                              [e["key"] for e in cluster["events"]]))
                 continue
             messages.append((priority, text_ar.zone_alert(cluster, snap["price_his"],
-                                                       snap["lvl"]["levels"], time.time()),
+                                                       snap["lvl"]["levels"], time.time(), rung=tied),
                              log_line,
                              cluster,
-                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"])))
+                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"], rung=tied)))
         # stops and targets first, then structural, then zones
         order = {"near_stop": 0, "near_target": 0, "near_trail": 0, "stop": 0, "crt": 1, "zone": 2}
         messages.sort(key=lambda item: order.get(item[0], 3))

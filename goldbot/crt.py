@@ -124,8 +124,13 @@ def shift_rung(rung, offset):
 
 
 def analyse(bundle):
-    """Every rung of the ladder with its CRT state, plus the best setup."""
-    out = {"rungs": [], "best": None}
+    """Every rung of the ladder with its CRT state.
+
+    No rung is elected "best": each frame is its own CRT and the verdict reports
+    them side by side, so a wide weekly range is context, not a reason to hide
+    the 1h setup sitting inside it.
+    """
+    out = {"rungs": []}
     for htf, ltf in LADDER:
         if htf not in CRT_FRAMES:
             continue
@@ -139,10 +144,6 @@ def analyse(bundle):
         state["htf"] = htf
         state["ltf"] = ltf
         out["rungs"].append(state)
-        # the most actionable setup is the lowest rung that completed, and only
-        # if its range is tradable: a weekly range of 400 points is context, not an entry
-        if state["complete"] and state["range"] <= 120.0:
-            out["best"] = state  # ladder runs high to low, so the last one wins
     return out
 
 
@@ -172,28 +173,27 @@ def asia_range(bundle, tz, start_hour=2, end_hour=10, now_ts=None):
 
 
 def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
-    """aligned / wait / stay out, with the reason stated plainly."""
+    """aligned / wait / stay out, with the reason stated plainly.
+
+    Each frame is its own CRT (his rule, 10 Dec): the verdict carries every live
+    setup, one per frame, each with its own stop at CRH/CRL and its own target at
+    the opposite edge. No frame outranks, gates or cancels another.
+    """
     if news_blackout:
         return {"state": "stay_out", "reason": "blackout"}
-    best = crt.get("best")
-    if best and not stop_intact(best, price):
-        alive = [r for r in crt.get("rungs", []) if r.get("complete") and stop_intact(r, price)]
-        best = alive[-1] if alive else None
-        if best is None:
-            return {"state": "stay_out", "reason": "setup_dead"}
+    done = [r for r in crt.get("rungs", []) if r.get("complete")]
+    alive = [r for r in done if stop_intact(r, price)]
+    if done and not alive:
+        return {"state": "stay_out", "reason": "setup_dead"}
     if pos:
         side = pos.get("side")
-        if best and side and best["direction"] != side:
-            return {"state": "turned", "reason": "crt_against_position", "setup": best,
-                    "direction": best["direction"], "pos_side": side,
-                    "stop": best["stop"], "target": best["target"]}
+        against = [r for r in alive if side and r["direction"] != side]
+        if against:
+            return {"state": "turned", "reason": "crt_against_position", "setups": against,
+                    "pos_side": side}
         return {"state": "wait", "reason": "in_trade"}
-    if best:
-        direction = best["direction"]
-        target = best["target"]
-        stop = best["stop"]
-        return {"state": "aligned", "reason": "crt", "setup": best,
-                "direction": direction, "stop": stop, "target": target}
+    if alive:
+        return {"state": "aligned", "reason": "crt", "setups": alive}
     pending = [r for r in crt.get("rungs", []) if r["sweep_side"] and not r["complete"]]
     if pending:
         r = pending[0]

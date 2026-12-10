@@ -154,10 +154,16 @@ def zone_hold_reason(cluster, price_his, levels, bundle=None, offset=0.0, rungs=
     band_low, band_high = zone_band(cluster)
     if direction not in ("long", "short") or band_low is None or (band_high - band_low) <= 0:
         return None            # no side or no width: handled where the message is built
-    if need_crt and zone_crt_tie(cluster, price_his, rungs) is None:
+    tied = zone_crt_tie(cluster, price_his, rungs) if need_crt else None
+    if need_crt and tied is None:
         return "no_crt"
     if zone_dead(cluster, price_his, bundle, offset) or zone_missed(cluster, price_his):
         return "missed_entry"
+    if tied is not None:
+        # its own CRT supplies stop and target; a late entry that leaves less reward than risk is held
+        if entry_left_nothing(direction, price_his, tied.get("stop"), tied.get("target")):
+            return "late_entry"
+        return None
     if not targets_beyond(levels, band_low, band_high, direction, price_his=price_his):
         return "no_target"
     return None
@@ -200,10 +206,15 @@ def verdict_direction(verdict, crt_data=None, price_his=None):
         return (rungs[-1]["direction"] if rungs else None), ""
     state = verdict.get("state")
     if state in ("aligned", "turned"):
-        setup = verdict.get("setup") or {}
-        if setup_spent(setup, price_his):
-            return None, "السيت أب ده خلص، هدفه %s اتحقق" % p(setup.get("target"))
-        return setup.get("direction"), ""
+        sides = []
+        for setup in verdict.get("setups") or []:
+            if not setup_spent(setup, price_his) and setup.get("direction") not in sides:
+                sides.append(setup.get("direction"))
+        if len(sides) == 1:
+            return sides[0], ""
+        if sides:
+            return None, "كل إطار ليه CRT لوحده، وفي إطارين عكس بعض"
+        return None, "كل السيت أبات خلصت أهدافها"
     if state == "wait":
         if verdict.get("reason") == "in_trade":
             return None, "عندك صفقة مفتوحة"
@@ -314,15 +325,13 @@ def position_block(pos, price_his, cfg):
     return rows
 
 
-def signal_block(verdict, crt_data, price_his, levels):
-    """The same five lines the alerts use, for the plan and /dir."""
-    direction, note = verdict_direction(verdict, crt_data, price_his)
-    setup = (verdict or {}).get("setup") or {}
-    if setup.get("htf") and not note:
-        note = "CRT %s" % setup["htf"]
-    rows = [dir_line(direction, note)]
-    if direction not in ("long", "short") or not setup:
-        return rows
+def setup_rows(setup, price_his):
+    """One frame's CRT as the same short lines the alert uses: its own stop and target."""
+    direction = setup.get("direction")
+    htf = setup.get("htf")
+    if setup_spent(setup, price_his):
+        return [dir_line(None, "CRT %s خلص، هدفه %s اتحقق" % (htf, p(setup.get("target"))))]
+    rows = [dir_line(direction, "CRT %s" % htf)]
     fvg = setup.get("fvg")
     if fvg:
         rows.append("دخول: فجوة %s %s-%s أو افتتاح الكاندل ٣" % (
@@ -330,12 +339,22 @@ def signal_block(verdict, crt_data, price_his, levels):
     else:
         rows.append("دخول: افتتاح الكاندل ٣ على %s" % setup.get("ltf"))
     rows.append("ستوب: %s (%s)" % (p(setup.get("stop")), "CRL" if direction == "long" else "CRH"))
-    target = float(setup.get("target"))
-    rows.append("هدف ١: %s (الضفة التانية)" % p(target))
-    extra = targets_beyond(levels, target, target, direction, count=1, margin=0.05,
-                           price_his=price_his)
-    rows.append(short_target_line("٢", extra[0][0]) if extra else "هدف ٢: مفيش مستوى قدامه")
+    rows.append("هدف: %s (الضفة التانية)" % p(float(setup.get("target"))))
     return rows
+
+
+def signal_block(verdict, crt_data, price_his, levels):
+    """The lines the alerts use, for the plan and /dir: one block per frame's CRT."""
+    setups = (verdict or {}).get("setups") or []
+    if setups and (verdict or {}).get("state") in ("aligned", "turned"):
+        rows = []
+        for setup in setups:
+            if rows:
+                rows.append("")
+            rows.extend(setup_rows(setup, price_his))
+        return rows
+    direction, note = verdict_direction(verdict, crt_data, price_his)
+    return [dir_line(direction, note)]
 
 
 def plan_text(cfg, tz, quote, price_his, levels, lvl_data, struct, pos, calib,
@@ -535,33 +554,34 @@ def verdict_block(verdict, crt_data, asia):
     """The day's verdict, stated plainly."""
     state = verdict.get("state")
     rows = []
-    if state == "aligned":
-        setup = verdict.get("setup") or {}
-        side = side_word(setup.get("direction"))
-        rows.append("الحكم: في سيت أب %s على %s نازل على %s." % (side, setup.get("htf"), setup.get("ltf")))
-        rows.append("الكاندل التانية سحبت %s %s ورجعت جوه بإغلاق كامل." % (
-            "فوق" if setup.get("sweep_side") == "high" else "تحت",
-            p(setup.get("crh") if setup.get("sweep_side") == "high" else setup.get("crl"))))
-        rows.append("الستوب %s، والهدف الضفة التانية %s." % (p(setup.get("stop")), p(setup.get("target"))))
-        if setup_spent(setup, verdict.get("price_his")):
-            rows.append("الهدف ده اتحقق خلاص، يعني الحركة اللي السيت أب ده كان بيتوقعها حصلت. "
-                        "مفيش دخول جديد على نفس السيت أب، استنى واحد جديد.")
-        fvg = setup.get("fvg")
-        if fvg:
-            rows.append("الدخول من الفجوة على %s بين %s و %s، أو من افتتاح الكاندل التالتة." % (
-                setup.get("ltf"), p(fvg["bot"]), p(fvg["top"])))
-        else:
-            rows.append("مفيش فجوة على %s، فالدخول من افتتاح الكاندل التالتة." % setup.get("ltf"))
-    elif state == "turned":
-        setup = verdict.get("setup") or {}
-        side = side_word(setup.get("direction"))
-        mine = side_word(verdict.get("pos_side"))
-        rows.append("الحكم: الموديل بقى عكس صفقتك. CRT على %s نازل %s اتقفل %s وانت %s." % (
-            setup.get("htf"), setup.get("ltf"), side, mine))
-        rows.append("يعني الصفقة المفتوحة مابقاش وراها سيت أب من موديلك. ده مش أمر إنك تقفل، "
-                    "ده معلومة إن الأساس اللي دخلت بيه اتغير.")
-        rows.append("الإشارة الجديدة ستوبها %s وهدفها الضفة التانية %s." % (
-            p(setup.get("stop")), p(setup.get("target"))))
+    if state in ("aligned", "turned"):
+        for n, setup in enumerate(verdict.get("setups") or []):
+            if n:
+                rows.append("")
+            side = side_word(setup.get("direction"))
+            if state == "turned":
+                mine = side_word(verdict.get("pos_side"))
+                rows.append("الحكم: الموديل بقى عكس صفقتك. CRT على %s نازل %s اتقفل %s وانت %s." % (
+                    setup.get("htf"), setup.get("ltf"), side, mine))
+                rows.append("يعني الصفقة المفتوحة مابقاش وراها سيت أب من موديلك. ده مش أمر إنك تقفل، "
+                            "ده معلومة إن الأساس اللي دخلت بيه اتغير.")
+                rows.append("الإشارة الجديدة ستوبها %s وهدفها الضفة التانية %s." % (
+                    p(setup.get("stop")), p(setup.get("target"))))
+                continue
+            rows.append("CRT %s: سيت أب %s نازل على %s." % (setup.get("htf"), side, setup.get("ltf")))
+            rows.append("الكاندل التانية سحبت %s %s ورجعت جوه بإغلاق كامل." % (
+                "فوق" if setup.get("sweep_side") == "high" else "تحت",
+                p(setup.get("crh") if setup.get("sweep_side") == "high" else setup.get("crl"))))
+            rows.append("الستوب %s، والهدف الضفة التانية %s." % (p(setup.get("stop")), p(setup.get("target"))))
+            if setup_spent(setup, verdict.get("price_his")):
+                rows.append("الهدف ده اتحقق خلاص، يعني الحركة اللي السيت أب ده كان بيتوقعها حصلت. "
+                            "مفيش دخول جديد على نفس السيت أب، استنى واحد جديد.")
+            fvg = setup.get("fvg")
+            if fvg:
+                rows.append("الدخول من الفجوة على %s بين %s و %s، أو من افتتاح الكاندل التالتة." % (
+                    setup.get("ltf"), p(fvg["bot"]), p(fvg["top"])))
+            else:
+                rows.append("مفيش فجوة على %s، فالدخول من افتتاح الكاندل التالتة." % setup.get("ltf"))
     elif state == "wait":
         if verdict.get("reason") == "in_trade":
             rows.append("الحكم: عندك صفقة مفتوحة، مفيش دخول جديد غير لما تقفلها.")
@@ -647,8 +667,6 @@ def crt_alert(rung, levels=None, now_ts=None, price_his=None):
     target = float(rung["target"])
     rows.append("هدف ١: %s (الضفة التانية%s)" % (
         p(target), "، %s نقطة" % pts(ref, target) if ref else ""))
-    extra = targets_beyond(levels, target, target, direction, count=1, margin=0.05)
-    rows.append(short_target_line("٢", extra[0][0]) if extra else "هدف ٢: مفيش مستوى قدامه")
     return "\n".join(rows)
 
 
@@ -667,13 +685,6 @@ def crt_alert_full(rung, levels=None):
     stop_edge = "CRL" if rung["direction"] == "long" else "CRH"
     rows.append("الستوب: %s (%s بتاع الرينج)" % (p(rung["stop"]), stop_edge))
     rows.append("الهدف الأول: %s (الضفة التانية)" % p(rung["target"]))
-    target = float(rung["target"])
-    if rung["direction"] == "long":
-        extra = targets_beyond(levels, target, target, "long", count=1)
-    else:
-        extra = targets_beyond(levels, target, target, "short", count=1)
-    if extra:
-        rows.append("الهدف التاني: %s (%s)" % (p(extra[0][0]), extra[0][1]))
     return "\n".join(rows)
 
 
@@ -848,7 +859,7 @@ def short_target_line(n, price, label=None):
     return "هدف %s: %s%s" % (n, p(price), tail)
 
 
-def zone_alert(cluster, price_his, levels=None, now_ts=None):
+def zone_alert(cluster, price_his, levels=None, now_ts=None, rung=None):
     """Five short lines: side, entry, stop, two targets. The why lives behind /why."""
     direction, dir_note = zone_direction(cluster, price_his)
     band_low, band_high = zone_band(cluster)
@@ -887,6 +898,14 @@ def zone_alert(cluster, price_his, levels=None, now_ts=None):
             (frame + " ") if frame else "",
             "فوق" if direction == "long" else "تحت",
             p(trigger), (" (%s)" % age) if age else "")
+    if rung:
+        # inside a CRT the frame is its own trade: its CRH/CRL is the stop and the
+        # opposite edge is the target, never the zone edge or another frame's level
+        stop, target = float(rung["stop"]), float(rung["target"])
+        edge = "CRL" if direction == "long" else "CRH"
+        return "\n".join([dir_line(direction, dir_note or "CRT %s" % rung["htf"]), entry,
+                           "ستوب: %s (%s، %s نقطة)" % (p(stop), edge, pts(trigger, stop)),
+                           "هدف ١: %s (الضفة التانية، %s نقطة)" % (p(target), pts(trigger, target))])
     tg = targets_beyond(levels, band_low, band_high, direction, price_his=price_his)
     rows = [dir_line(direction, dir_note), entry,
             "ستوب: %s (%s نقطة)" % (p(stop), pts(trigger, stop))]
@@ -900,7 +919,7 @@ def zone_alert(cluster, price_his, levels=None, now_ts=None):
     return "\n".join(rows)
 
 
-def zone_alert_full(cluster, price_his, levels=None):
+def zone_alert_full(cluster, price_his, levels=None, rung=None):
     """One message for everything that happened inside the same zone: side, entry, stop, targets."""
     direction, dir_note = zone_direction(cluster, price_his)
     band_low, band_high = zone_band(cluster)
@@ -936,9 +955,14 @@ def zone_alert_full(cluster, price_his, levels=None):
             else:
                 rows.append("الدخول: %s تقفل بجسمها جوه المنطقة، وبعدها شمعة تقفل %s." % (
                     entry_tf, trigger))
+            if rung:
+                stop = float(rung["stop"])
+                edge = "%s بتاع CRT %s" % ("CRL" if direction == "long" else "CRH", rung["htf"])
             rows.append("الستوب: %s (%s)" % (p(stop), edge))
             tg = targets_beyond(levels, band_low, band_high, direction, price_his=price_his)
-            if tg:
+            if rung:
+                rows.append("الهدف: %s (الضفة التانية بتاعة CRT %s)" % (p(float(rung["target"])), rung["htf"]))
+            elif tg:
                 rows.append("الهدف الأول: %s (%s)" % (p(tg[0][0]), tg[0][1]))
                 if len(tg) > 1:
                     rows.append("الهدف التاني: %s (%s)" % (p(tg[1][0]), tg[1][1]))

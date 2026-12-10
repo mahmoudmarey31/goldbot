@@ -300,7 +300,7 @@ def test_morning_plan_states_the_side_up_front():
              "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3844.0, "target": 3795.4}
     text = text_ar.plan_text(cfg, tz, quote, 3824.8, levels, lvl_data, {}, None, None,
                              crt_data={"rungs": [setup]}, asia=None,
-                             verdict={"state": "aligned", "setup": setup})
+                             verdict={"state": "aligned", "setups": [setup]})
     lines = text.splitlines()
     assert lines[0].startswith("خطة النهارده"), lines[0]
     assert lines[1].startswith("الاتجاه: بيع"), lines[:4]
@@ -316,12 +316,12 @@ def test_a_setup_whose_target_is_hit_is_not_a_side_any_more():
     from goldbot import text_ar
     setup = {"htf": "4h", "ltf": "15m", "sweep_side": "low", "direction": "long",
              "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3823.11}
-    verdict = {"state": "aligned", "setup": setup}
+    verdict = {"state": "aligned", "setups": [setup]}
     assert text_ar.verdict_direction(verdict, None, 3800.0) == ("long", "")
     side, note = text_ar.verdict_direction(verdict, None, 3825.38)
     assert side is None and "خلص" in note, (side, note)   # price already ran through the target
     short = dict(setup, direction="short", stop=3844.0, target=3795.4)
-    assert text_ar.verdict_direction({"state": "aligned", "setup": short}, None, 3790.0)[0] is None
+    assert text_ar.verdict_direction({"state": "aligned", "setups": [short]}, None, 3790.0)[0] is None
 
 
 def test_zone_message_names_the_frame_a_close_has_to_happen_on():
@@ -356,7 +356,8 @@ def test_a_one_price_zone_refuses_to_invent_a_stop():
     assert len(text.splitlines()) == 1, text
 
 
-def test_a_crt_signal_names_its_stop_and_two_targets():
+def test_a_crt_signal_names_its_stop_and_its_own_target_only():
+    """A CRT is its own trade: the opposite edge is the target, the ladder adds none."""
     from goldbot import text_ar
     rung = {"htf": "4h", "ltf": "15m", "sweep_side": "low", "direction": "long", "complete": True,
             "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3844.0}
@@ -365,8 +366,11 @@ def test_a_crt_signal_names_its_stop_and_two_targets():
     assert text.splitlines()[0] == "الاتجاه: شرا - CRT 4h", text
     assert "ستوب: 3795.40 (CRL)" in text, text
     assert "هدف ١: 3844.00 (الضفة التانية" in text, text
-    assert "هدف ٢: 3849.30" in text, text
-    assert len(text.splitlines()) == 5, text
+    assert "هدف ٢" not in text and "3849.30" not in text, text
+    assert len(text.splitlines()) == 4, text
+    full = text_ar.crt_alert_full(rung, levels)
+    assert "الهدف الأول: 3844.00" in full, full
+    assert "الهدف التاني" not in full and "3849.30" not in full, full
 
 
 def test_a_zone_signal_says_so_when_price_already_left_it():
@@ -1562,6 +1566,123 @@ def test_a_zone_alert_needs_a_live_crt_on_the_same_side_and_range():
     assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
                                     rungs=[dict(rung, stop=3730.0)], need_crt=True) == "no_crt"   # stop already broken
     assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0, rungs=[rung], need_crt=True) is None
+
+
+def test_each_frame_is_its_own_crt_and_no_frame_gates_another():
+    """His rule, 10 Dec: one CRT per frame, reported side by side, never one winner."""
+    from goldbot import crt
+    wide = {"htf": "1w", "ltf": "1d", "sweep_side": "high", "direction": "long",
+            "complete": True, "crh": 4000.0, "crl": 3900.0, "stop": 3900.0, "target": 4000.0,
+            "range": 100.0}
+    four = {"htf": "4h", "ltf": "15m", "sweep_side": "high", "direction": "short",
+            "complete": True, "crh": 3810.0, "crl": 3700.0, "stop": 3810.0, "target": 3700.0,
+            "range": 110.0}
+    hour = {"htf": "1h", "ltf": "5m", "sweep_side": "low", "direction": "long",
+            "complete": True, "crh": 3800.0, "crl": 3700.0, "stop": 3700.0, "target": 3800.0,
+            "range": 100.0}
+    v = crt.verdict({"rungs": [wide, four, hour]}, None, 3750.0, False)
+    assert v["state"] == "aligned", v
+    assert [r["htf"] for r in v["setups"]] == ["4h", "1h"], v["setups"]
+    assert "setup" not in v and "best" not in v, v
+    # the weekly rung is dead on its own: it does not drag the two live frames with it
+    dead_week = dict(wide, direction="long", stop=3900.0)
+    v = crt.verdict({"rungs": [dead_week, hour]}, None, 3750.0, False)
+    assert [r["htf"] for r in v["setups"]] == ["1h"], v
+    # only dead rungs left: nothing to trade
+    v = crt.verdict({"rungs": [dead_week]}, None, 3750.0, False)
+    assert v["state"] == "stay_out" and v["reason"] == "setup_dead", v
+
+
+def test_a_position_is_told_about_the_frame_that_turned_against_it():
+    from goldbot import crt
+    four = {"htf": "4h", "ltf": "15m", "sweep_side": "high", "direction": "short",
+            "complete": True, "crh": 3810.0, "crl": 3700.0, "stop": 3810.0, "target": 3700.0}
+    hour = {"htf": "1h", "ltf": "5m", "sweep_side": "low", "direction": "long",
+            "complete": True, "crh": 3800.0, "crl": 3700.0, "stop": 3700.0, "target": 3800.0}
+    v = crt.verdict({"rungs": [four, hour]}, None, 3750.0, False, pos={"side": "long"})
+    assert v["state"] == "turned" and [r["htf"] for r in v["setups"]] == ["4h"], v
+    assert v["pos_side"] == "long", v
+    # both frames on his side: no new entry, and nothing is called against him
+    v = crt.verdict({"rungs": [hour]}, None, 3750.0, False, pos={"side": "long"})
+    assert v["state"] == "wait" and v["reason"] == "in_trade", v
+
+
+def test_the_plan_lists_every_frame_with_its_own_stop_and_target():
+    from zoneinfo import ZoneInfo
+    from goldbot import text_ar
+    cfg = Config(Path("/tmp/goldbot_test_config.json"))
+    tz = ZoneInfo("Africa/Cairo")
+    quote = {"price": 3821.86, "ts": 1796849700}
+    levels = [{"n": 1, "price": 3861.0, "label": "1w high", "watch_tf": "1h",
+               "kind": "high", "key": "1w_hi"}]
+    lvl_data = {"levels": levels, "all": levels, "bias": {}}
+    four = {"htf": "4h", "ltf": "15m", "sweep_side": "high", "direction": "short",
+            "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3844.0, "target": 3795.4}
+    hour = {"htf": "1h", "ltf": "5m", "sweep_side": "low", "direction": "long",
+            "complete": True, "crh": 3810.0, "crl": 3760.0, "stop": 3760.0, "target": 3810.0}
+    text = text_ar.plan_text(cfg, tz, quote, 3800.0, levels, lvl_data, {}, None, None,
+                             crt_data={"rungs": [four, hour]}, asia=None,
+                             verdict={"state": "aligned", "setups": [four, hour]})
+    assert "CRT 4h" in text and "CRT 1h" in text, text
+    assert "ستوب: 3844.00 (CRH)" in text, text          # the short frame's own stop
+    assert "ستوب: 3760.00 (CRL)" in text, text          # the long frame's own stop
+    assert "هدف: 3795.40" in text and "هدف: 3810.00" in text, text
+    # the side is not stated once for the day: each frame carries its own, named
+    assert "الاتجاه: بيع - CRT 4h" in text and "الاتجاه: شرا - CRT 1h" in text, text
+    assert "هدف ٢" not in text and "هدف 2" not in text, text
+
+
+def test_a_zone_inside_a_crt_takes_that_crts_stop_and_target_only():
+    from goldbot import text_ar
+    evs = [{"type": "fvg_retest", "tf": "5m",
+            "level": {"label": "5m gap", "price": 3728.5, "bot": 3726.0, "top": 3731.0, "up": True}}]
+    levels = [{"price": 3745.0, "label": "1h high"}, {"price": 3752.0, "label": "1d high"}]
+    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
+            "crl": 3720.0, "crh": 3768.0, "stop": 3720.0, "target": 3768.0}
+    text = text_ar.zone_alert({"low": 3726.0, "high": 3731.0, "events": evs}, 3729.0, levels,
+                              rung=rung)
+    assert "CRT 1h" in text, text
+    assert "ستوب: 3720.00" in text, text                # the CRT's CRL, not the zone edge
+    assert "هدف ١: 3768.00" in text, text               # the CRT's opposite edge
+    assert "3745.00" not in text and "3752.00" not in text, text   # no ladder targets
+    assert "هدف ٢" not in text, text
+    full = text_ar.zone_alert_full({"low": 3726.0, "high": 3731.0, "events": evs}, 3729.0, levels,
+                                   rung=rung)
+    assert "3720.00" in full and "3768.00" in full, full
+    assert "3745.00" not in full and "3752.00" not in full, full
+
+
+def test_a_late_entry_inside_a_crt_is_held_not_pushed():
+    """Its own CRT sets stop and target, so its own range decides what is left to gain."""
+    from goldbot import text_ar
+    evs = [{"type": "fvg_retest", "tf": "5m",
+            "level": {"label": "5m gap", "price": 3728.5, "bot": 3726.0, "top": 3731.0, "up": True}}]
+    levels = [{"price": 3745.0, "label": "1h high"}]
+    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
+            "crl": 3720.0, "crh": 3739.0, "stop": 3720.0, "target": 3739.0}
+    cluster = {"low": 3726.0, "high": 3731.0, "events": evs}
+    # 3730.5 is past the midpoint of 3720-3739: what is left is smaller than the risk
+    assert text_ar.zone_hold_reason(cluster, 3730.5, levels, None, 0.0,
+                                    rungs=[rung], need_crt=True) == "late_entry"
+    assert text_ar.zone_hold_reason(cluster, 3727.0, levels, None, 0.0,
+                                    rungs=[rung], need_crt=True) is None
+
+
+def test_a_wide_range_does_not_hide_the_frame_inside_it():
+    from goldbot import crt
+    t0 = 1796000000
+    step = feed.TF_SECONDS["4h"]
+    wide = [(t0, 3900.0, 4000.0, 3800.0, 3950.0),
+            (t0 + step, 3900.0, 3990.0, 3780.0, 3890.0)]
+    ltf = mk_bars(20, start=t0, step=900, price=3890.0)
+    bundle = {"4h": wide, "15m": ltf, "_now": t0 + 2 * step}
+    data = crt.analyse(bundle)
+    assert "best" not in data, data
+    rung = [r for r in data["rungs"] if r["htf"] == "4h"][0]
+    assert rung["complete"] and rung["direction"] == "long", rung
+    assert rung["range"] > 120.0, rung                  # a wide range is context, not a veto
+    v = crt.verdict(data, None, 3850.0, False)
+    assert [r["htf"] for r in v["setups"]] == ["4h"], v
 
 
 if __name__ == "__main__":
