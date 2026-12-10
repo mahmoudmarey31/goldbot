@@ -1341,6 +1341,49 @@ def test_button_taps_from_a_foreign_chat_are_ignored():
     assert len(seen) == 1
 
 
+def test_one_named_viewer_reads_but_cannot_act():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    cfg.data["chat_id"] = 111
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    sent = []
+    bot._send_text_to = lambda text, chat_id=None: sent.append(("t", chat_id or 111, text))
+    bot._send_photo_to = lambda path, text, chat_id=None: sent.append(("p", chat_id or 111, text))
+    calls = []
+    bot.apply_calibration = lambda *a, **k: calls.append("calib")
+    bot.do_pos = lambda *a, **k: calls.append("pos")
+    bot.close_position = lambda *a, **k: calls.append("close")
+    bot.do_plan = lambda chat_id=None: calls.append(("plan", chat_id))
+
+    def msg(uid, name, text, kind="private"):
+        return {"message": {"chat": {"id": uid, "type": kind}, "from": {"id": uid, "username": name},
+                            "text": text}}
+    # a stranger, and someone with a similar name: ignored, nothing stored
+    bot.handle_update(msg(333, "someone_else", "/plan"))
+    bot.handle_update(msg(334, "A_ym_111", "/plan"))
+    assert calls == [] and bot.viewers() == [] and sent == []
+    # the named user, any case, in a private chat: registered and served
+    bot.handle_update(msg(222, "A_Ym_11", "/plan"))
+    assert bot.viewers() == [222] and calls == [("plan", 222)]
+    # same username inside a group is not a viewer
+    bot.handle_update(msg(-5, "a_ym_11", "/plan", kind="group"))
+    assert bot.viewers() == [222]
+    # read-only: none of these reach the owner's actions
+    for text in ("/pos long 1 2 3", "/close", "/calib 26000", "26000.5", "/mute", "/unmute", "/eod",
+                 "3792 3765 3810 0.03"):
+        bot.handle_update(msg(222, "a_ym_11", text))
+    assert calls == [("plan", 222)], calls
+    assert cfg.get("muted") in (None, False)
+    # pushes (no chat id) reach the owner and the viewer; replies go to the asker only
+    sent.clear()
+    bot.send_text("alert")
+    assert sorted(c for _, c, _ in sent) == [111, 222], sent
+    sent.clear()
+    bot.send_text("reply", 111)
+    assert [c for _, c, _ in sent] == [111]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

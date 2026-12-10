@@ -112,7 +112,29 @@ class GoldBot:
             return self.SCALE_TAG + "\n" + text
         return text
 
+    VIEWER_USERNAMES = ("a_ym_11",)
+    VIEWER_COMMANDS = ("/start", "/help", "/plan", "/chart", "/price", "/levels",
+                       "/dir", "/direction", "/why", "/status", "/ليه")
+
+    def viewers(self):
+        owner = self.cfg.get("chat_id")
+        out = []
+        for v in (self.store.get("viewers") or []):
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                continue
+            if v and v != (int(owner) if owner else None) and v not in out:
+                out.append(v)
+        return out
+
     def send_text(self, text, chat_id=None):
+        if chat_id is None:
+            for v in self.viewers():
+                self._send_text_to(text, v)
+        return self._send_text_to(text, chat_id)
+
+    def _send_text_to(self, text, chat_id=None):
         chat_id = chat_id or self.cfg.get("chat_id")
         text = self.tagged(text)
         if self.cfg.get("pushes_off"):
@@ -130,6 +152,12 @@ class GoldBot:
         return last
 
     def send_photo(self, path, text, chat_id=None):
+        if chat_id is None:
+            for v in self.viewers():
+                self._send_photo_to(path, text, v)
+        return self._send_photo_to(path, text, chat_id)
+
+    def _send_photo_to(self, path, text, chat_id=None):
         chat_id = chat_id or self.cfg.get("chat_id")
         text = self.tagged(text)
         if self.cfg.get("pushes_off"):
@@ -1033,7 +1061,11 @@ class GoldBot:
             return
         configured = self.cfg.get("chat_id")
         if configured and int(configured) != int(chat_id):
-            # anyone can find a bot by its username: only the owner's chat is served
+            # anyone can find a bot by its username: only the owner's chat is served,
+            # plus one named read-only viewer
+            if self.is_viewer_message(msg, chat_id):
+                self.handle_viewer(msg, chat_id)
+                return
             self.log("ignored message from foreign chat %s" % chat_id)
             return
         if not configured:
@@ -1126,6 +1158,54 @@ class GoldBot:
             self.send_text("شغلت التنبيهات تاني.", chat_id)
         else:
             self.send_text("مش عارف الأمر ده. /help", chat_id)
+
+    def is_viewer_message(self, msg, chat_id):
+        """A private chat opened by the one username he named. Nobody else."""
+        sender = msg.get("from") or {}
+        chat = msg.get("chat") or {}
+        name = (sender.get("username") or "").lower()
+        if name not in self.VIEWER_USERNAMES:
+            return False
+        if chat.get("type") != "private" or sender.get("is_bot"):
+            return False
+        if sender.get("id") is not None and int(sender["id"]) != int(chat_id):
+            return False
+        if int(chat_id) in self.viewers():
+            return True
+        self.store.set("viewers", self.viewers() + [int(chat_id)])
+        self.log("viewer registered: chat %s" % chat_id)
+        return True
+
+    def handle_viewer(self, msg, chat_id):
+        """Read-only: the same views he gets, no trades, calibration or mute."""
+        text = (msg.get("text") or "").strip()
+        head = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        args = text.split()[1:] if head else []
+        if head not in self.VIEWER_COMMANDS:
+            if text or msg.get("photo"):
+                self.send_text("إنت متابع للقراءة بس. الأوامر المتاحة: /plan /chart /price /levels /dir /why /status", chat_id)
+            return
+        if head in ("/start", "/help"):
+            self.send_text("ده بوت تحليل ناسداك للقراءة بس. بتوصلك الخطة والتنبيهات والملخص تلقائي.\n"
+                           "الأوامر: /plan /chart /price /levels /dir /why /status", chat_id)
+        elif head == "/plan":
+            self.safe(lambda: self.do_plan(chat_id), chat_id)
+        elif head == "/chart":
+            tf = args[0] if args else self.cfg["chart_tf"]
+            if tf not in feed.TF_SECONDS:
+                tf = self.cfg["chart_tf"]
+            self.safe(lambda: self.do_chart(chat_id, tf), chat_id)
+        elif head == "/price":
+            self.safe(lambda: self.do_price(chat_id), chat_id)
+        elif head in ("/why", "/ليه"):
+            last = self.store.get("last_why") or {}
+            self.send_text(last.get("text") or "مفيش تنبيه لسه أشرحه.", chat_id)
+        elif head in ("/dir", "/direction"):
+            self.safe(lambda: self.do_direction(chat_id), chat_id)
+        elif head == "/levels":
+            self.safe(lambda: self.do_levels(chat_id), chat_id)
+        elif head == "/status":
+            self.safe(lambda: self.do_status(chat_id), chat_id)
 
     def handle_photo(self, msg, chat_id):
         photos = msg["photo"]
