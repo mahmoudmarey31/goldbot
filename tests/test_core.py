@@ -1375,13 +1375,79 @@ def test_one_named_viewer_reads_but_cannot_act():
         bot.handle_update(msg(222, "a_ym_11", text))
     assert calls == [("plan", 222)], calls
     assert cfg.get("muted") in (None, False)
-    # pushes (no chat id) reach the owner and the viewer; replies go to the asker only
+    # market-only broadcasts reach both; a plain push (stops, trade lines) stays with the owner
     sent.clear()
-    bot.send_text("alert")
+    bot.broadcast_text("news")
     assert sorted(c for _, c, _ in sent) == [111, 222], sent
+    sent.clear()
+    bot.send_text("your stop moved")
+    assert [c for _, c, _ in sent] == [111], sent
     sent.clear()
     bot.send_text("reply", 111)
     assert [c for _, c, _ in sent] == [111]
+
+
+def test_the_viewer_never_gets_his_trade_or_results():
+    import tempfile
+    from goldbot import text_ar as T
+    bot, store = _bot_with_position(tempfile.mkdtemp(), "long", 26300.0, 26250.0)
+    bot.cfg.data["chat_id"] = 111
+    store.set("viewers", [222])
+    store.set("ledger", [{"points": 40.0, "usd": 8.0}])
+    store.set("today_events", ["zone", "near_stop", "crt"])
+    bot.feed_suspect = lambda: False
+    out = []
+    bot._send_text_to = lambda text, chat_id=None: out.append((chat_id or 111, text))
+    bot._send_photo_to = lambda path, text, chat_id=None: out.append((chat_id or 111, text))
+    seen = []
+    verdict = {"state": "wait", "lines": []}
+
+    def snap():
+        pos = None if bot.viewer_mode else store.get("position")
+        return {"quote": {"price": 26350.0}, "price_his": 26350.0, "pos": pos, "calib": None,
+                "bundle": {"1d": []}, "lvl": {"levels": []}, "struct": {}, "crt": {"rungs": []},
+                "asia": None, "verdict": verdict, "offset": 0.0, "cache_note": None}
+    bot.snapshot = snap
+    real = (T.plan_text, T.eod_text, T.signal_block, T.levels_block)
+    T.plan_text = lambda cfg, tz, q, ph, lv, lvl, st, pos, *a, **k: (seen.append(("plan", pos)), "plan")[1]
+    T.eod_text = lambda cfg, tz, q, ph, b, pos, calib, events, touched=None, ledger=None: (
+        seen.append(("eod", pos, list(events), list(ledger or []))), "eod")[1]
+    T.signal_block = lambda *a, **k: ["signal"]
+    T.levels_block = lambda *a, **k: []
+    import goldbot.bot as B
+    saved_chart = B.chart_mod.render_chart
+    B.chart_mod.render_chart = lambda *a, pos=None, **k: (seen.append(("chart", pos)), "/tmp/x.png")[1]
+    try:
+        bot.do_plan()
+        bot.do_eod()
+        bot.do_direction(222)
+        bot.do_chart(222)
+        bot.do_status(222)
+        bot.do_direction(111)
+    finally:
+        T.plan_text, T.eod_text, T.signal_block, T.levels_block = real
+        B.chart_mod.render_chart = saved_chart
+    plans = [x for x in seen if x[0] == "plan"]
+    assert plans[0][1] is not None and plans[1][1] is None, plans      # owner sees it, viewer does not
+    eods = [x for x in seen if x[0] == "eod"]
+    assert eods[0][1] is not None and eods[0][3] and "near_stop" in eods[0][2], eods[0]
+    assert eods[1][1] is None and eods[1][3] == [] and "near_stop" not in eods[1][2], eods[1]
+    charts = [x for x in seen if x[0] == "chart"]
+    assert charts[-1][1] is None, charts
+    to_viewer = " ".join(t for c, t in out if c == 222)
+    assert "صفقة" not in to_viewer and "26300" not in to_viewer, to_viewer
+    owner_dir = [t for c, t in out if c == 111][-1]
+    assert "صفقتك" in owner_dir, owner_dir
+    # a stop-trail line is a plain push: owner only
+    out.clear()
+    bot.send_text("stop moved")
+    assert [c for c, _ in out] == [111]
+    # /why for a viewer reads the public copy, never the one a trade line may have written
+    store.set("last_why", {"text": "near stop line"})
+    store.set("last_why_pub", {"text": "zone why"})
+    out.clear()
+    bot.handle_viewer({"text": "/why", "chat": {"id": 222}}, 222)
+    assert out == [(222, "zone why")] or "zone why" in out[0][1], out
 
 
 if __name__ == "__main__":

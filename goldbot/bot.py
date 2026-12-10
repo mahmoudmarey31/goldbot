@@ -43,8 +43,22 @@ def ocr_candidates(path):
     return found
 
 
+def viewer_aware(fn):
+    """Answer a viewer's query with market analysis only: no position, no results."""
+    def wrapper(self, chat_id=None, *args, **kwargs):
+        prev = getattr(self._tl, "viewer", False)
+        self._tl.viewer = bool(chat_id is not None and self.is_viewer(chat_id))
+        try:
+            return fn(self, chat_id, *args, **kwargs)
+        finally:
+            self._tl.viewer = prev
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
 class GoldBot:
     def __init__(self, cfg, store, log=print):
+        self._tl = threading.local()
         self.cfg = cfg
         self.store = store
         self.log = log
@@ -92,7 +106,7 @@ class GoldBot:
         if asia:
             asia["high"] += offset
             asia["low"] += offset
-        pos = self.store.get("position")
+        pos = None if self.viewer_mode else self.store.get("position")
         blackout = news_mod.blackout(self.store, log=self.log)
         verdict = crt_mod.verdict(crt_data, asia, price_his, bool(blackout), pos, self.cfg)
         note = None
@@ -116,6 +130,24 @@ class GoldBot:
     VIEWER_COMMANDS = ("/start", "/help", "/plan", "/chart", "/price", "/levels",
                        "/dir", "/direction", "/why", "/status", "/ليه")
 
+    @property
+    def viewer_mode(self):
+        return bool(getattr(self._tl, "viewer", False))
+
+    def is_viewer(self, chat_id):
+        try:
+            return int(chat_id) in self.viewers()
+        except (TypeError, ValueError):
+            return False
+
+    def run_as(self, viewer, fn, *args, **kwargs):
+        prev = getattr(self._tl, "viewer", False)
+        self._tl.viewer = bool(viewer)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self._tl.viewer = prev
+
     def viewers(self):
         owner = self.cfg.get("chat_id")
         out = []
@@ -128,10 +160,14 @@ class GoldBot:
                 out.append(v)
         return out
 
+    def broadcast_text(self, text):
+        """Market-only text (news, feed health): the owner and every viewer."""
+        res = self.send_text(text)
+        for v in self.viewers():
+            self.send_text(text, v)
+        return res
+
     def send_text(self, text, chat_id=None):
-        if chat_id is None:
-            for v in self.viewers():
-                self._send_text_to(text, v)
         return self._send_text_to(text, chat_id)
 
     def _send_text_to(self, text, chat_id=None):
@@ -152,9 +188,6 @@ class GoldBot:
         return last
 
     def send_photo(self, path, text, chat_id=None):
-        if chat_id is None:
-            for v in self.viewers():
-                self._send_photo_to(path, text, v)
         return self._send_photo_to(path, text, chat_id)
 
     def _send_photo_to(self, path, text, chat_id=None):
@@ -222,6 +255,14 @@ class GoldBot:
         if chat_id is None and self.pushes_gated():
             self.log("plan not sent: no calibration on this symbol yet")
             return None
+        text = self.run_as(self.is_viewer(chat_id), self._plan_one, chat_id)
+        if chat_id is None:
+            for v in self.viewers():
+                if not self.feed_suspect():
+                    self.run_as(True, self._plan_one, v)
+        return text
+
+    def _plan_one(self, chat_id=None):
         snap = self.snapshot()
         if self.feed_suspect():
             # a plan built on the wrong scale is worse than no plan
@@ -244,16 +285,28 @@ class GoldBot:
             return None
         if self.feed_suspect():
             return self.no_numbers(chat_id, scheduled=True)
+        viewer_send = self.is_viewer(chat_id)
+        text = self.run_as(viewer_send, self._eod_one, chat_id, clear=chat_id is None or not viewer_send)
+        if chat_id is None:
+            for v in self.viewers():
+                self.run_as(True, self._eod_one, v, clear=False)
+        if chat_id is None or not viewer_send:
+            self.store.set("today_events", [])
+        return text
+
+    def _eod_one(self, chat_id=None, clear=True):
         snap = self.snapshot()
+        events = self.store.get("today_events", []) or []
+        if self.viewer_mode:
+            events = [e for e in events if not str(e).startswith("near_")]
         text = text_ar.eod_text(self.cfg, self.tz, snap["quote"], snap["price_his"],
                                 snap["bundle"], snap["pos"], snap["calib"],
-                                self.store.get("today_events", []) or [],
+                                events,
                                 touched=self.levels_touched(snap),
-                                ledger=self.store.get("ledger", []) or [])
+                                ledger=[] if self.viewer_mode else (self.store.get("ledger", []) or []))
         if (snap.get("bundle") or {}).get("_stressed"):
             text += "\n\nالداتا كانت مش متسقة وقت الملخص، فأرقام النهارده تقريبية."
         self.send_text(text, chat_id)
-        self.store.set("today_events", [])
         return text
 
     @staticmethod
@@ -291,6 +344,7 @@ class GoldBot:
         self.store.set("fvg_seen", fresh)
         return events
 
+    @viewer_aware
     def do_chart(self, chat_id=None, tf=None):
         if self.feed_suspect():
             return self.no_numbers(chat_id)
@@ -307,6 +361,7 @@ class GoldBot:
             lines.append(snap["cache_note"])
         self.send_photo(path, "\n".join(lines), chat_id)
 
+    @viewer_aware
     def do_direction(self, chat_id=None):
         """Answer the one question he keeps asking: بيع ولا شرا, in the short shape."""
         if self.feed_suspect():
@@ -322,6 +377,7 @@ class GoldBot:
             rows.append(snap["cache_note"])
         self.send_text("\n".join(rows), chat_id)
 
+    @viewer_aware
     def do_price(self, chat_id=None):
         if self.feed_suspect():
             return self.no_numbers(chat_id)
@@ -341,6 +397,7 @@ class GoldBot:
             lines.append("آخر شمعة عندي عمرها %.0f دقيقة." % age)
         self.send_text("\n".join(lines), chat_id)
 
+    @viewer_aware
     def do_levels(self, chat_id=None):
         if self.feed_suspect():
             return self.no_numbers(chat_id)
@@ -354,11 +411,12 @@ class GoldBot:
             lines.append(snap["cache_note"])
         self.send_text("\n".join(lines), chat_id)
 
+    @viewer_aware
     def do_status(self, chat_id=None):
         if self.feed_suspect():
             return self.no_numbers(chat_id)
         calib = self.calib()
-        pos = self.store.get("position")
+        pos = None if self.viewer_mode else self.store.get("position")
         last = self.store.last_bar_ts()
         age = (time.time() - last) / 60.0 if last else None
         lines = ["الحالة:",
@@ -370,10 +428,11 @@ class GoldBot:
                  "التنبيهات: %s" % ("مقفولة" if self.cfg["muted"] else "شغالة")]
         if age is not None and age > 90:
             lines.append("⚠️ الفيد متأخر %.0f دقيقة، التنبيهات ممكن تكون متأخرة." % age)
-        if pos:
-            lines.append("صفقة مسجلة: %s من %s" % (pos["side"], text_ar.p(pos["entry"])))
-        else:
-            lines.append("مفيش صفقة مسجلة.")
+        if not self.viewer_mode:
+            if pos:
+                lines.append("صفقة مسجلة: %s من %s" % (pos["side"], text_ar.p(pos["entry"])))
+            else:
+                lines.append("مفيش صفقة مسجلة.")
         self.send_text("\n".join(lines), chat_id)
 
     # ------------------------------------------------------------ calibration
@@ -547,7 +606,7 @@ class GoldBot:
                 "آخر كاندل عمره %d دقيقة، والسعر بعيد عنه %s نقطة." % (age // 60, "%.0f" % gap if gap is not None else "?")]
         rows.append("مش هبعت تنبيهات مستويات لحد ما ترجع تتظبط، عشان ما أديكش مستوى مش موجود على شارتك.")
         text = "\n".join(rows)
-        self.send_text(text)
+        self.broadcast_text(text)
         sent_log = self.store.get("sent_log") or []
         sent_log.append({"ts": int(time.time()), "kind": "stress", "line": "data out of step",
                          "text": text})
@@ -602,6 +661,7 @@ class GoldBot:
         clusters = self.drop_crt_entry_zones(clusters, singles)
         clusters = self.drop_repeated_gap_zones(clusters)
         messages = []
+        viewer_text = {}   # the version a viewer gets, where his position is in the text
         held = []          # missed or gone entries: logged and kept for /why, never pushed
         dropped = []       # a single price is not a zone: no stop to place
         for ev in singles:  # CRT completions stand on their own
@@ -623,15 +683,16 @@ class GoldBot:
                                  [ev["key"]]))
                     continue
                 body = text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"])
+                plain_body = body
                 full = text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"])
                 pos = snap.get("pos") or {}
                 rung_dir = ev["rung"].get("direction")
                 if pos.get("side") and rung_dir and rung_dir != pos["side"]:
                     body = text_ar.against_position(rung_dir, pos["side"]) + "\n" + body
                 self.store.set("last_crt_frame", {"frame": ev["rung"]["htf"], "ts": int(time.time())})
-                messages.append(("crt", body,
-                                 "CRT %s (دخول %s) %s" % (ev["rung"]["htf"], ev["rung"]["ltf"], ev["rung"]["direction"]),
-                                 None, full))
+                crt_line = "CRT %s (دخول %s) %s" % (ev["rung"]["htf"], ev["rung"]["ltf"], ev["rung"]["direction"])
+                viewer_text[crt_line] = plain_body
+                messages.append(("crt", body, crt_line, None, full))
             elif ev["type"] in ("near_stop", "near_target", "near_trail"):
                 short = text_ar.alert_text(ev["type"], ev["price"], snap["price_his"], "")
                 messages.append((ev["type"], short, short.split("\n")[0], None, short))
@@ -677,6 +738,11 @@ class GoldBot:
                 continue
             self.send_text(text)
             self.store.set("last_why", {"ts": time.time(), "text": full})
+            if kind not in ("near_stop", "near_target", "near_trail"):
+                # his position stays out of what a viewer receives or can ask for
+                for v in self.viewers():
+                    self.send_text(viewer_text.get(log_line, text), v)
+                self.store.set("last_why_pub", {"ts": time.time(), "text": full})
             sent_log = self.store.get("sent_log") or []
             sent_log.append({"ts": int(time.time()), "kind": kind, "line": log_line,
                              "text": text})
@@ -691,6 +757,7 @@ class GoldBot:
         for reason, log_line, text, full, keys in held:
             self.log("held, entry already gone (%s): %s" % (reason, log_line))
             self.store.set("last_why", {"ts": time.time(), "text": full, "held": reason})
+            self.store.set("last_why_pub", {"ts": time.time(), "text": full, "held": reason})
             missed = self.store.get("missed_log") or []
             missed.append({"ts": int(time.time()), "reason": reason, "line": log_line,
                            "text": text})
@@ -1011,9 +1078,9 @@ class GoldBot:
                 self.store.alert_mark("news|%s|%d" % (event["title"], int(event["ts"])))
             when = datetime.fromtimestamp(fresh[0]["ts"], self.tz).strftime("%H:%M")
             if len(fresh) == 1:
-                self.send_text(text_ar.news_text(fresh[0], when))
+                self.broadcast_text(text_ar.news_text(fresh[0], when))
             else:
-                self.send_text(text_ar.news_bundle(fresh, when))
+                self.broadcast_text(text_ar.news_bundle(fresh, when))
             self.log("news alert: %s" % ", ".join(e["title"] for e in fresh))
             sent += 1
         return sent
@@ -1198,7 +1265,7 @@ class GoldBot:
         elif head == "/price":
             self.safe(lambda: self.do_price(chat_id), chat_id)
         elif head in ("/why", "/ليه"):
-            last = self.store.get("last_why") or {}
+            last = self.store.get("last_why_pub") or {}
             self.send_text(last.get("text") or "مفيش تنبيه لسه أشرحه.", chat_id)
         elif head in ("/dir", "/direction"):
             self.safe(lambda: self.do_direction(chat_id), chat_id)
