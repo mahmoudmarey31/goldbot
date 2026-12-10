@@ -256,6 +256,8 @@ class GoldBot:
             self.log("plan not sent: no calibration on this symbol yet")
             return None
         text = self.run_as(self.is_viewer(chat_id), self._plan_one, chat_id)
+        if text == self.NO_NUMBERS:
+            return None            # skipped on a dead feed: nothing reached him
         if chat_id is None:
             for v in self.viewers():
                 if not self.feed_suspect():
@@ -284,7 +286,8 @@ class GoldBot:
             self.log("eod not sent: no calibration on this symbol yet")
             return None
         if self.feed_suspect():
-            return self.no_numbers(chat_id, scheduled=True)
+            skipped = self.no_numbers(chat_id, scheduled=True)
+            return None if chat_id is None else skipped
         viewer_send = self.is_viewer(chat_id)
         text = self.run_as(viewer_send, self._eod_one, chat_id, clear=chat_id is None or not viewer_send)
         if chat_id is None:
@@ -615,6 +618,30 @@ class GoldBot:
         self.log("stress warning sent: %s" % bundle.get("_stress_reason"))
         return True
 
+    def hold_feed(self, exc):
+        """Log a cycle that could not read bars, and say why once per episode."""
+        self.log("alerts held: no bars (%r)" % (exc,))
+        missed = self.store.get("missed_log") or []
+        missed.append({"ts": int(time.time()), "reason": "feed",
+                       "line": "مفيش بارات في الدورة", "text": "الفيد مش راد"})
+        self.store.set("missed_log", missed[-30:])
+        self._outage_note(True)
+        self.warn_feed_down()
+
+    def warn_feed_down(self):
+        """One line per outage: he should not read silence as a quiet market."""
+        if self.store.get("stress_active"):
+            return False
+        text = "\n".join([
+            "الفيد مش راد خالص دلوقتي.",
+            "مش هبعت تنبيهات مستويات لحد ما يرجع، عشان ما أديكش مستوى مش موجود على شارتك."])
+        self.broadcast_text(text)
+        sent_log = self.store.get("sent_log") or []
+        sent_log.append({"ts": int(time.time()), "kind": "stress", "line": "feed down", "text": text})
+        self.store.set("sent_log", sent_log[-30:])
+        self.store.set("stress_active", True)
+        return True
+
     def alerts_check(self, max_messages=2):
         """One alert cycle. Events in the same zone become one message."""
         if self.pushes_gated():
@@ -624,7 +651,13 @@ class GoldBot:
             self.log("no chat id yet")
             return 0
         self.news_check()
-        snap = self.snapshot()
+        try:
+            snap = self.snapshot()
+        except Exception as exc:  # noqa: BLE001
+            # a cycle with no bars is a hold, not silence: it is logged where
+            # /audit can show it, and he hears the reason once per episode
+            self.hold_feed(exc)
+            return []
         self.trail_stop(snap)
         self.auto_close_check(snap)
         snap["pos"] = self.store.get("position")
@@ -1373,13 +1406,19 @@ class GoldBot:
             day = now.strftime("%Y-%m-%d")
             if (self.cfg["send_morning_plan"] and self.store.get("last_plan_day") != day
                     and self._due(now, self.cfg["plan_time"], 90)):
-                self.store.set("last_plan_day", day)
-                self.safe(self.do_plan)
+                # the day is only claimed once something actually went out, so a
+                # push skipped on a dead feed is retried the moment bars are back
+                text = self.safe(self.do_plan)
+                self.store.set("last_plan", {"ts": int(time.time()), "sent": bool(text)})
+                if text:
+                    self.store.set("last_plan_day", day)
                 self._flush_state()
             if (self.cfg["send_eod"] and self.store.get("last_eod_day") != day
                     and self._due(now, self.cfg["eod_time"], 120)):
-                self.store.set("last_eod_day", day)
-                self.safe(self.do_eod)
+                text = self.safe(self.do_eod)
+                self.store.set("last_eod", {"ts": int(time.time()), "sent": bool(text)})
+                if text:
+                    self.store.set("last_eod_day", day)
                 self._flush_state()
 
     def poll_loop(self):

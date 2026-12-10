@@ -95,7 +95,35 @@ def selftest(bot):
         bot.cache_only = False
 
 
-def plaintext(bot):
+def td_usage():
+    """Today's Twelve Data credits and this key's limits, straight from the provider.
+
+    /api_usage and /account cost no credits; probe_5m costs one if the key still
+    has any, and its body is the exact error when it does not. The key stays in
+    the environment and is never returned.
+    """
+    from goldbot import feed as feed_mod
+    key = (os.environ.get("TWELVEDATA_KEY") or "").strip()
+    if not key:
+        return {"ok": False, "error": "no TWELVEDATA_KEY in the environment"}
+    out = {"ok": True}
+    for name, url in (
+            ("api_usage", "https://api.twelvedata.com/api_usage?apikey=%s" % key),
+            ("account", "https://api.twelvedata.com/account?apikey=%s" % key),
+            ("probe_5m", "https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5m"
+                         "&outputsize=1&timezone=UTC&apikey=%s" % key)):
+        try:
+            body = feed_mod._get(url, timeout=20, tries=1) or "{}"
+            try:
+                out[name] = json.loads(body)
+            except ValueError:
+                out[name] = body[:400]
+        except Exception as exc:  # noqa: BLE001
+            out[name] = {"error": repr(exc)}
+    return out
+
+
+def plaintext(bot, store):
     """The plan as it would go out, built and not sent.
 
     A format check must not need a push to his phone to see the words: this
@@ -110,12 +138,22 @@ def plaintext(bot):
                                  snap["pos"], snap["calib"], crt_data=snap["crt"],
                                  asia=snap["asia"], verdict=snap["verdict"])
         verdict = snap.get("verdict") or {}
+        bundle = snap.get("bundle") or {}
         return {"ok": True, "price": round(snap["price_his"], 2),
                 "verdict": verdict.get("state"),
                 "reason": verdict.get("reason"),
                 "setups": [{"htf": r.get("htf"), "direction": r.get("direction"),
                             "stop": r.get("stop"), "target": r.get("target")}
                            for r in (verdict.get("setups") or [])],
+                "stressed": bool(bundle.get("_stressed")),
+                "stress_reason": bundle.get("_stress_reason"),
+                "last_plan_day": store.get("last_plan_day"),
+                "last_eod_day": store.get("last_eod_day"),
+                "last_plan": store.get("last_plan"),
+                "last_eod": store.get("last_eod"),
+                "stress_active": store.get("stress_active"),
+                "td_down_until": store.get("td_down_until"),
+                "futures_down_until": store.get("futures_down_until"),
                 "plan": plan}
     finally:
         bot.cache_only = False
@@ -197,11 +235,18 @@ def make_handler(bot, store, sync, blob):
                     return self._send(200, bars_report(bot, store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/tdusage":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    return self._send(200, td_usage())
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/plaintext":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
                 try:
-                    return self._send(200, plaintext(bot))
+                    return self._send(200, plaintext(bot, store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/audit":

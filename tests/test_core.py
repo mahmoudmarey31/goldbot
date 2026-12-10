@@ -1685,6 +1685,53 @@ def test_a_wide_range_does_not_hide_the_frame_inside_it():
     assert [r["htf"] for r in v["setups"]] == ["4h"], v
 
 
+def test_a_dead_feed_serves_the_cache_marked_out_of_step_instead_of_dying():
+    """A 429 from both providers must not kill the cycle: it degrades and says so."""
+    from goldbot import feed
+    now = 1796930400
+
+    class FakeStore:
+        def __init__(self, rows):
+            self.rows = rows
+            self.data = {}
+
+        def get(self, k, default=None):
+            return self.data.get(k, default)
+
+        def set(self, k, v):
+            self.data[k] = v
+
+        def tf_bars(self, key, max_age):
+            # nothing cached under the twelve data key: the live path really is
+            # tried, so the fallback and then the plain cache are what answer
+            if key.endswith("|td"):
+                return None
+            return self.rows.get(key.split("|")[0])
+
+        def save_tf_bars(self, key, rows):
+            pass
+
+    rows = {}
+    for tf in feed.YF:
+        step = feed.TF_SECONDS[tf]
+        rows[tf] = [(now - 40 * step + i * step, 3800.0, 3801.0, 3799.0, 3800.5, 1)
+                    for i in range(20)]
+    store = FakeStore(rows)
+    saved = (feed.fetch_td, feed._yahoo_bars, feed.live_price)
+    feed.fetch_td = lambda tf, key, timeout=20: (_ for _ in ()).throw(RuntimeError("429 credits"))
+    feed._yahoo_bars = lambda tf, cfg: (_ for _ in ()).throw(RuntimeError("HTTP Error 429"))
+    feed.live_price = lambda: None
+    try:
+        cfg = {"feed_provider": "twelvedata", "twelvedata_key": "k", "symbol": "XAUUSD",
+               "_log": None}
+        bundle = feed.bars_bundle(store, cfg, now_ts=now)
+    finally:
+        feed.fetch_td, feed._yahoo_bars, feed.live_price = saved
+    assert bundle.get("5m"), "the cache must still serve the frames"
+    assert bundle["_stressed"] is True and bundle["_stress_reason"], bundle
+    assert store.get("futures_down_until") and store.get("td_down_until"), store.data
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

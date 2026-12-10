@@ -505,6 +505,7 @@ def _is_current(tf, rows, now_ts=None):
 # so a provisional bar cannot stand for a whole hour and hide a completed CRT.
 SETTLE_SECONDS = 15 * 60
 TD_BACKOFF_SECONDS = 3 * 60   # do not hammer a provider that is refusing
+FUTURES_BACKOFF_SECONDS = 5 * 60   # the futures fallback 429s when hit every cycle
 TD_MINUTE_CAP = 7             # twelve data allows 8 a minute; keep one spare
 
 
@@ -646,9 +647,31 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
             if callable(log):
                 log("twelvedata unavailable (%r), using the futures feed" % (failed,))
             raw = {}
+    stale_reason = None
     if not raw:
-        raw = {tf: _bars_for(store, tf, "yahoo", lambda tf=tf: _yahoo_bars(tf, cfg), now_ts)
-               for tf in YF}
+        down_until = float(store.get("futures_down_until") or 0)
+        if now_ts < down_until:
+            stale_reason = "futures feed backing off (%ds left)" % int(down_until - now_ts)
+        else:
+            try:
+                raw = {tf: _bars_for(store, tf, "yahoo", lambda tf=tf: _yahoo_bars(tf, cfg), now_ts)
+                       for tf in YF}
+            except Exception as exc:  # noqa: BLE001
+                store.set("futures_down_until", int(now_ts) + FUTURES_BACKOFF_SECONDS)
+                stale_reason = "futures feed down: %r" % (exc,)
+                if callable(log):
+                    log("futures feed down (%r), backing off %ds" % (exc, FUTURES_BACKOFF_SECONDS))
+        if not raw:
+            # no provider answered: serve the bars already on disk, marked out of
+            # step, so a dead feed cannot kill the alert cycle or the snapshot.
+            # Every consumer of a stressed bundle already refuses to quote numbers.
+            for tf in YF:
+                held = store.tf_bars("%s|td" % tf, 10 ** 9) or store.tf_bars(tf, 10 ** 9)
+                if held:
+                    raw[tf] = held
+                    source = "cache"
+            if not raw:
+                raise RuntimeError("no bars at all: %s" % (stale_reason or "providers failed"))
 
     fut_last = raw["5m"][-1][4] if raw.get("5m") else None
     fut_last_ts = raw["5m"][-1][0] if raw.get("5m") else None
@@ -678,6 +701,8 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
     out["_newest_age_s"] = age
     out["_gap_to_spot"] = gap
     reasons = []
+    if stale_reason:
+        reasons.append("مفيش بارات جديدة من الفيد: %s" % stale_reason)
     if STATE["provider"] == "twelvedata" and td_key and source != "td":
         # the fallback feed sits on a different scale: its daily high read 3867
         # against Twelve Data's 3852 on the same day, so its levels are not his
