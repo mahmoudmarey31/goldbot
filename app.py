@@ -14,6 +14,7 @@ from pathlib import Path
 
 from goldbot.bot import GoldBot
 from goldbot.config import Config
+from goldbot import persist
 from goldbot.persist import FileBlob, PgBlob, StateSync, restore
 from goldbot.store import Store
 
@@ -93,7 +94,7 @@ def selftest(bot):
         bot.cache_only = False
 
 
-def make_handler(bot, store, sync):
+def make_handler(bot, store, sync, blob):
     admin = (os.environ.get("ADMIN_KEY") or "").strip()
 
     class Handler(BaseHTTPRequestHandler):
@@ -128,6 +129,27 @@ def make_handler(bot, store, sync):
                     return self._send(500, {"ok": False, "error": repr(exc)})
             return self._send(404, {"ok": False, "error": "not found"})
 
+        def do_POST(self):  # noqa: N802
+            # Seeding state at first deploy: the copy of the SQLite file that the
+            # sandbox was running on. Gated by ADMIN_KEY, and refused unless it
+            # passes the same check a restore does.
+            path, _, query = self.path.partition("?")
+            key = ""
+            for part in query.split("&"):
+                if part.startswith("k="):
+                    key = part[2:]
+            if path != "/putstate" or not admin or key != admin:
+                return self._send(404, {"ok": False, "error": "not found"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 64 * 1024 * 1024:
+                return self._send(400, {"ok": False, "error": "bad length"})
+            data = self.rfile.read(length)
+            if not persist.looks_healthy(data):
+                return self._send(400, {"ok": False, "error": "not a database"})
+            blob.save(data)
+            return self._send(200, {"ok": True, "bytes": len(data),
+                                    "note": "saved; restart to load it"})
+
         def log_message(self, fmt, *args):
             return
 
@@ -146,7 +168,7 @@ def main():
     sync.start()
     bot = GoldBot(cfg, store, log=lambda m: print("[bot] %s" % m, flush=True))
     port = int(os.environ.get("PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(bot, store, sync))
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(bot, store, sync, blob))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log("listening on %d" % port)
 
