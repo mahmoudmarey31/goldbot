@@ -1,0 +1,171 @@
+"""Render entrypoint: one process, a health endpoint, the poller and the cycles.
+
+The bot answers his Telegram commands from this process, so the command poll and
+the market cycle run together here and nowhere else. Only one process may read a
+bot token at a time; while this runs, nothing else polls.
+"""
+import json
+import os
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from goldbot.bot import GoldBot
+from goldbot.config import Config
+from goldbot.persist import FileBlob, PgBlob, StateSync, restore
+from goldbot.store import Store
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+DB = DATA / "goldbot.sqlite"
+STARTED = time.time()
+
+
+def log(msg):
+    print("[app] %s" % msg, flush=True)
+
+
+def build_config():
+    # config.json is his machine's copy and never leaves it (it holds his key).
+    # The repo ships config.render.json with the same tuning and no secret.
+    local = ROOT / "config.json"
+    cfg = Config(local if local.exists() else ROOT / "config.render.json")
+    for env, key in (("TWELVEDATA_KEY", "twelvedata_key"), ("CHAT_ID", "chat_id")):
+        value = (os.environ.get(env) or "").strip()
+        if value:
+            cfg.data[key] = int(value) if key == "chat_id" else value
+    if not cfg.token() and os.environ.get("GOLDBOT_TOKEN"):
+        cfg.data["token"] = os.environ["GOLDBOT_TOKEN"].strip()
+    return cfg
+
+
+def health(bot, store, sync):
+    """No provider calls: the numbers here come from the store the bot keeps."""
+    calib = store.get("calibration") or {}
+    last_bar = store.last_bar_ts()
+    pos = store.get("position") or {}
+    calib_ts = calib.get("ts")
+    return {
+        "ok": True,
+        "service": "goldbot",
+        "uptime_s": round(time.time() - STARTED, 1),
+        "price_source": (store.get("last_quote") or {}).get("source"),
+        "last_bar_age_s": round(time.time() - last_bar, 0) if last_bar else None,
+        "calibration_age_h": round((time.time() - calib_ts) / 3600.0, 1) if calib_ts else None,
+        "position": bool(pos),
+        "position_side": pos.get("side"),
+        "trail": pos.get("trail"),
+        "state_saves": sync.saves if sync else None,
+        "state_failures": sync.failures if sync else None,
+        "state_backend": type(sync.blob).__name__ if sync else None,
+        "telegram_offset": store.get("tg_offset"),
+        "alerts": "muted" if bot.cfg["muted"] else "on",
+    }
+
+
+def selftest(bot):
+    """Prove this instance can build a snapshot and render the chart, from cache.
+
+    Deliberately cache-only: it answers from the bars the instance already
+    holds and never refreshes twelve data, so a check costs no paid credit.
+    """
+    bot.cache_only = True
+    try:
+        snap = bot.snapshot()
+        from goldbot import chart as chart_mod
+        path = chart_mod.render_chart(snap["bundle"], snap["lvl"]["levels"], bot.cfg, bot.tz,
+                                      snap["price_his"], bars_offset=snap["offset"],
+                                      pos=snap["pos"], tf="15m",
+                                      out=str(DATA / "selftest.png"))
+        return {
+            "ok": True,
+            "price": round(snap["price_his"], 2),
+            "levels": len(snap["lvl"]["levels"]),
+            "asia": {"high": round(snap["asia"]["high"], 2), "low": round(snap["asia"]["low"], 2)}
+            if snap.get("asia") else None,
+            "verdict": (snap.get("verdict") or {}).get("state"),
+            "chart_bytes": os.path.getsize(path),
+            "cache_note": snap.get("cache_note"),
+        }
+    finally:
+        bot.cache_only = False
+
+
+def make_handler(bot, store, sync):
+    admin = (os.environ.get("ADMIN_KEY") or "").strip()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _send(self, code, body, ctype="application/json"):
+            raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):  # noqa: N802
+            path, _, query = self.path.partition("?")
+            key = ""
+            for part in query.split("&"):
+                if part.startswith("k="):
+                    key = part[2:]
+            if path in ("/", "/health"):
+                return self._send(200, health(bot, store, sync))
+            if path in ("/selftest", "/chart.png"):
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    if path == "/selftest":
+                        return self._send(200, selftest(bot))
+                    selftest(bot)
+                    with open(str(DATA / "selftest.png"), "rb") as fh:
+                        return self._send(200, fh.read(), "image/png")
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
+            return self._send(404, {"ok": False, "error": "not found"})
+
+        def log_message(self, fmt, *args):
+            return
+
+    return Handler
+
+
+def main():
+    DATA.mkdir(parents=True, exist_ok=True)
+    dsn = (os.environ.get("DATABASE_URL") or "").strip()
+    blob = PgBlob(dsn) if dsn else FileBlob(str(DATA / "state.blob"))
+    log("state backend: %s" % type(blob).__name__)
+    restore(str(DB), blob, log=log)
+    cfg = build_config()
+    store = Store(DB)
+    sync = StateSync(str(DB), blob, every=int(os.environ.get("STATE_SYNC_SECONDS", "60")), log=log)
+    sync.start()
+    bot = GoldBot(cfg, store, log=lambda m: print("[bot] %s" % m, flush=True))
+    port = int(os.environ.get("PORT", "8080"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(bot, store, sync))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log("listening on %d" % port)
+
+    def bye(signum, frame):  # noqa: ARG001
+        log("stopping, flushing state")
+        try:
+            sync.flush(force=True)
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGINT, bye)
+    try:
+        bot.start()
+    except SystemExit as exc:
+        log("telegram refused the token: %s" % exc)
+        while True:
+            time.sleep(3600)
+
+
+if __name__ == "__main__":
+    main()

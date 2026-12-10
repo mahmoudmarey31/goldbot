@@ -1,0 +1,535 @@
+"""Price data.
+
+Two layers:
+
+1. Live quote: spot XAU/USD (Swissquote's public book, gold-api as backup).
+   This is the number the bot shows and alerts on.
+
+2. Bars: Twelve Data's XAU/USD series, which is already spot and therefore on
+   the same scale as the live quote: it is used raw and his calibration offset
+   does the rest of the mapping. Yahoo's continuous gold futures contract
+   (GC=F) is the fallback and sits on a different scale, so for it alone each
+   refresh measures the basis live (spot quote minus last futures close) and
+   shifts the series onto the spot scale.
+
+   The live basis sample is never applied to Twelve Data's bars. It moves with
+   whatever the newest bar has done, so applying it moved every level with it:
+   the 14:02 four-hour long printed a stop 4.4 points below what the same
+   closed bars gave an hour later, with no bar in between.
+
+A Dukascopy tick reader is kept as an optional source (bars_source=dukascopy)
+for anyone who wants broker-tick fidelity; the default path needs no per-hour
+downloads.
+"""
+import calendar
+import json
+import lzma
+import struct
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) goldbot/1.0"}
+YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F"
+SWISS = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
+GOLDAPI = "https://api.gold-api.com/price/XAU"
+DUKA = "https://datafeed.dukascopy.com/datafeed/XAUUSD/{y}/{m:02d}/{d:02d}/{h:02d}h_ticks.bi5"
+
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
+              "4h": 14400, "1d": 86400, "1w": 604800}
+WEEK_ANCHOR = 345600  # 1970-01-05, a Monday
+YF = {"5m": ("5m", "5d"), "15m": ("15m", "20d"), "1h": ("60m", "60d"),
+      "4h": ("60m", "60d"), "1d": ("1d", "1y"), "1w": ("1wk", "5y")}
+# Ceiling on how long a cached frame may live: one bar. The real gate is
+# _is_current - a frame is refetched when a newer bar has closed, not on a
+# timer, or the daily API budget goes on bars that cannot have changed.
+CACHE_TTL = {tf: secs for tf, secs in TF_SECONDS.items()}
+# How far the newest bar's close may sit from the live quote before the feed is
+# called out of step. The figure used to be 15 against a gap that counted the
+# sample twice, so this is the same real distance.
+STRESS_GAP_POINTS = 7.5
+
+
+def _get(url, timeout=8, tries=2):
+    last = None
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise
+            last = exc
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+        time.sleep(0.8 * (attempt + 1))
+    raise last
+
+
+# --------------------------------------------------------------------- quote
+def live_price():
+    """Spot XAU/USD. Returns dict(price,bid,ask,source,ts) or None."""
+    try:
+        data = json.loads(_get(SWISS, timeout=8, tries=2))
+        for block in data:
+            for prof in block.get("spreadProfilePrices", []):
+                if prof.get("spreadProfile") == "elite" and prof.get("bid") and prof.get("ask"):
+                    return {"price": (prof["bid"] + prof["ask"]) / 2.0, "bid": prof["bid"],
+                            "ask": prof["ask"], "source": "swissquote", "ts": time.time()}
+    except Exception:
+        pass
+    try:
+        data = json.loads(_get(GOLDAPI, timeout=8, tries=2))
+        price = float(data["price"])
+        return {"price": price, "bid": price, "ask": price, "source": "gold-api", "ts": time.time()}
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------- bars
+def resample(bars, tf, anchor=0):
+    step = TF_SECONDS[tf]
+    out = []
+    cur = None
+    for b in bars:
+        key = ((b[0] - anchor) // step) * step + anchor
+        if cur is None or cur[0] != key:
+            if cur:
+                out.append(tuple(cur))
+            cur = [key, b[1], b[2], b[3], b[4], b[5]]
+        else:
+            if b[2] > cur[2]:
+                cur[2] = b[2]
+            if b[3] < cur[3]:
+                cur[3] = b[3]
+            cur[4] = b[4]
+            cur[5] += b[5]
+    if cur:
+        out.append(tuple(cur))
+    return out
+
+
+def fetch_yahoo(tf):
+    """Bars in futures space for one timeframe."""
+    interval, rng = YF[tf]
+    url = "%s?interval=%s&range=%s" % (YAHOO, interval, rng)
+    data = json.loads(_get(url, timeout=15, tries=3))
+    res = (data.get("chart", {}).get("result") or [None])[0]
+    if not res:
+        raise RuntimeError("yahoo returned no chart for %s" % tf)
+    stamps = res.get("timestamp") or []
+    quote = (res.get("indicators", {}).get("quote") or [{}])[0]
+    bars = []
+    for i, ts in enumerate(stamps):
+        o = quote["open"][i]
+        h = quote["high"][i]
+        l = quote["low"][i]
+        c = quote["close"][i]
+        if None in (o, h, l, c):
+            continue
+        bars.append((int(ts), float(o), float(h), float(l), float(c), 0.0))
+    return bars
+
+
+TD_INTERVAL = {"5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day", "1w": "1week"}
+TD_SIZE = {"5m": 300, "15m": 300, "1h": 300, "4h": 300, "1d": 250, "1w": 120}
+
+
+def fetch_td(tf, key, timeout=20):
+    """Bars for one timeframe straight off Twelve Data, on the spot scale already.
+
+    This is the live source: no futures basis, no ten minute delay. Costs one
+    API credit per timeframe, and the free plan allows eight a minute.
+    """
+    interval = TD_INTERVAL[tf]
+    url = ("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=%s"
+           "&outputsize=%d&timezone=UTC&apikey=%s" % (interval, TD_SIZE[tf], key))
+    data = json.loads(_get(url, timeout=timeout, tries=2))
+    if data.get("status") == "error":
+        raise RuntimeError("twelvedata: %s" % (data.get("message") or "error"))
+    values = data.get("values") or []
+    if not values:
+        raise RuntimeError("twelvedata: no bars for %s" % tf)
+    bars = []
+    for v in reversed(values):
+        stamp = v["datetime"]
+        fmt = "%Y-%m-%d %H:%M:%S" if len(stamp) > 10 else "%Y-%m-%d"
+        ts = calendar.timegm(time.strptime(stamp, fmt))
+        bars.append((int(ts), float(v["open"]), float(v["high"]), float(v["low"]),
+                     float(v["close"]), 0.0))
+    return bars
+
+
+def basis_shift(pinned, spot, fut_last, fut_ts, drift_limit=10.0):
+    """Futures-to-spot shift, held still and only nudged when the market is calm.
+
+    Yahoo's futures feed runs about ten minutes behind. The gap between it and
+    spot therefore contains that ten minutes of price action, so during a move a
+    fresh estimate is not the basis at all, it is the move. Averaging such
+    samples lets the ladder chase the price, which is worse than useless. So the
+    shift is kept unless a new sample lands close to it, which only happens when
+    the market is quiet, and the distance that remains is reported as stress.
+    """
+    if not spot or fut_last is None or fut_ts is None:
+        return 0.0, pinned, "none"
+    sample = float(spot) - float(fut_last)
+    if pinned.get("bar_ts") == fut_ts and pinned.get("value") is not None:
+        return float(pinned["value"]), pinned, "pinned"
+    if pinned.get("value") is None:
+        return sample, {"value": sample, "bar_ts": fut_ts, "updated_ts": fut_ts}, "first"
+    value = float(pinned["value"])
+    if abs(sample - value) <= drift_limit:
+        value = sample                      # calm enough for this sample to mean something
+        src = "new_bar"
+    else:
+        src = "held"
+    return value, {"value": value, "bar_ts": fut_ts, "updated_ts": fut_ts}, src
+
+
+def level_shift(source, live_shift):
+    """The shift applied to bars before any level is read from them.
+
+    Twelve Data's bars are spot, the same scale as the broker quote he
+    calibrated against, so they are used raw: his offset is the only mapping.
+    Only the futures feed sits on a different scale and needs aligning.
+    """
+    if source == "td":
+        return 0.0
+    return float(live_shift or 0.0)
+
+
+def log_residual(store, source, spot, bar_close, bar_ts):
+    """Remember how far the feed's own quote sits from its newest bar.
+
+    Never shown to him. It is kept so a calibration that has gone stale shows
+    up as a growing constant instead of as levels that quietly stop matching.
+    """
+    if spot is None or bar_close is None:
+        return None
+    value = round(float(spot) - float(bar_close), 4)
+    hist = store.get("feed_residual") or []
+    if hist and hist[-1].get("bar_ts") == bar_ts:
+        hist[-1].update({"ts": int(time.time()), "residual": value, "source": source})
+    else:
+        hist.append({"ts": int(time.time()), "bar_ts": bar_ts,
+                     "residual": value, "source": source})
+    store.set("feed_residual", hist[-100:])
+    return value
+
+
+def _yahoo_bars(tf, cfg):
+    fresh = fetch_yahoo(tf)
+    if tf == "4h":
+        fresh = resample(fresh, "4h", int(cfg["h4_anchor_utc_hour"]) * 3600)
+    return fresh
+
+
+def _newest_closed_start(tf, now_ts):
+    """Start of the newest bar that has fully closed on this timeframe."""
+    bar = TF_SECONDS[tf]
+    if tf == "1w":
+        return WEEK_ANCHOR + ((int(now_ts) - WEEK_ANCHOR) // bar - 1) * bar
+    return (int(now_ts) // bar - 1) * bar
+
+
+def _is_current(tf, rows, now_ts=None):
+    """True when the cache already holds the newest closed bar."""
+    now_ts = now_ts or time.time()
+    bar = TF_SECONDS[tf]
+    closed = [int(r[0]) for r in (rows or []) if int(r[0]) + bar <= now_ts]
+    return bool(closed) and closed[-1] >= _newest_closed_start(tf, now_ts)
+
+
+# The first copy of a bar that a provider hands over right after its close can
+# still be revised: the 05:00 hourly bar read 3787.09 high at 06:02 and 3792.50
+# at 06:12. Inside this window a higher frame is refetched instead of trusted,
+# so a provisional bar cannot stand for a whole hour and hide a completed CRT.
+SETTLE_SECONDS = 15 * 60
+TD_BACKOFF_SECONDS = 3 * 60   # do not hammer a provider that is refusing
+TD_MINUTE_CAP = 7             # twelve data allows 8 a minute; keep one spare
+
+
+class BudgetDeferred(Exception):
+    """Our own per-minute credit budget is spent for this frame."""
+SETTLE_FRAMES = ("1h", "4h", "1d", "1w")
+
+
+def _settling(tf, rows, now_ts):
+    """True when the newest closed bar is young enough to still change."""
+    if tf not in SETTLE_FRAMES or not rows:
+        return False
+    newest = max(int(r[0]) for r in rows)
+    return (now_ts - (newest + TF_SECONDS[tf])) < SETTLE_SECONDS
+
+
+def _bars_for(store, tf, source, fetch, now_ts=None):
+    """Cached bars for one timeframe, kept apart per source."""
+    now_ts = now_ts or time.time()
+    key = "%s|%s" % (tf, source)
+    cached = store.tf_bars(key, CACHE_TTL[tf])
+    hit = cached is not None and _is_current(tf, cached, now_ts)
+    if hit and _settling(tf, cached, now_ts):
+        hit = False
+    if hit:
+        _trace(store, tf, source, False, cached, now_ts)
+        return cached
+    if source == "td" and not _td_take(store, now_ts):
+        # our own minute budget is spent. A frame we already hold is still true
+        # and still twelve data, so serve it even if it is a bar old: taking a
+        # 429 here would throw the whole bundle onto the fallback and silence
+        # a plan for no reason.
+        held = cached if cached is not None else store.tf_bars(key, 10 ** 9)
+        if held:
+            _trace(store, tf, source, False, held, now_ts)
+            return held
+        raise BudgetDeferred("%s has no stored twelve data bars" % tf)
+    try:
+        fresh = fetch()
+    except Exception as exc:  # noqa: BLE001
+        if source == "td" and cached is not None and _is_minute_cap(exc):
+            # a minute-cap hit is not an outage: the cache is still ours and true
+            _trace(store, tf, source, False, cached, now_ts)
+            return cached
+        raise
+    store.save_tf_bars(key, fresh)
+    _trace(store, tf, source, True, fresh, now_ts)
+    return fresh
+
+
+def _is_minute_cap(exc):
+    text = str(exc)
+    return "429" in text or "current minute" in text
+
+
+def _td_take(store, now_ts):
+    """Reserve one twelve data credit in the current minute."""
+    if not hasattr(store, "get") or not hasattr(store, "set"):
+        return True                      # a stub store tracks nothing
+    slot = store.get("td_minute") or {}
+    ts = int(now_ts or time.time())
+    if not slot or ts - int(slot.get("ts") or 0) >= 60:
+        slot = {"ts": ts, "n": 0}
+    if int(slot.get("n") or 0) >= TD_MINUTE_CAP:
+        return False
+    slot["n"] = int(slot.get("n") or 0) + 1
+    store.set("td_minute", slot)
+    return True
+
+
+def _trace(store, tf, source, refetched, rows, now_ts):
+    """One line per frame per cycle, so a late signal can be explained later."""
+    try:
+        now_ts = now_ts or time.time()
+        closed = [int(r[0]) for r in (rows or []) if int(r[0]) + TF_SECONDS[tf] <= now_ts]
+        log = store.get("fetch_trace") or []
+        log.append({"ts": int(now_ts), "tf": tf, "src": source, "refetched": bool(refetched),
+                    "newest_closed": closed[-1] if closed else None,
+                    "expected": _newest_closed_start(tf, now_ts)})
+        store.set("fetch_trace", log[-80:])
+    except Exception:  # noqa: BLE001 - tracing must never break the feed
+        pass
+
+
+def bars_bundle(store, cfg, now_ts=None, cache_only=False):
+    """Dict of timeframe -> completed bars, already shifted onto the spot scale.
+
+    Also carries '_shift' (the futures-to-spot shift applied) and '_quote'.
+
+    cache_only serves the bars already on disk and fetches nothing: answering a
+    command costs no provider credits, the five-minute market cycle owns them.
+    """
+    now_ts = now_ts or time.time()
+    quote = live_price()
+    spot = quote["price"] if quote else None
+    # One source per bundle: the two feeds live on different scales, so mixing
+    # them in one ladder would put levels tens of points off the chart.
+    td_key = cfg.get("twelvedata_key")
+    log = cfg.get("_log")
+    raw, source = {}, "yahoo"
+    # a provider that is down or refusing us does not get asked every cycle:
+    # twelve data answered every endpoint with 500 "Quota API is not available"
+    # at 07:47, and each retry cost the cycle half a minute
+    down_until = float(store.get("td_down_until") or 0)
+    if cache_only:
+        # read what is on disk, twelve data first so one bundle stays on one
+        # source; nothing here talks to a provider
+        for tf in YF:
+            held = store.tf_bars("%s|td" % tf, 10 ** 9)
+            if held:
+                raw[tf] = held
+                source = "td"
+        if not raw:
+            for tf in YF:
+                held = store.tf_bars(tf, 10 ** 9)
+                if held:
+                    raw[tf] = held
+    elif td_key and now_ts >= down_until:
+        raw, failed = {}, None
+        for tf in YF:                      # 5m first: the frame that decides latency
+            try:
+                raw[tf] = _bars_for(store, tf, "td", lambda tf=tf: fetch_td(tf, td_key), now_ts)
+            except Exception as exc:  # noqa: BLE001
+                failed = exc
+                break
+        if failed is None:
+            source = "td"
+            if down_until:
+                store.set("td_down_until", 0)
+                if callable(log):
+                    log("twelvedata is answering again")
+        else:
+            # never mix the two providers in one bundle: one frame we cannot
+            # serve from twelve data puts the whole batch on the fallback
+            wait = 0 if isinstance(failed, BudgetDeferred) else (
+                60 if _is_minute_cap(failed) else TD_BACKOFF_SECONDS)
+            if wait:
+                store.set("td_down_until", int(now_ts) + wait)
+            if callable(log):
+                log("twelvedata unavailable (%r), using the futures feed" % (failed,))
+            raw = {}
+    if not raw:
+        raw = {tf: _bars_for(store, tf, "yahoo", lambda tf=tf: _yahoo_bars(tf, cfg), now_ts)
+               for tf in YF}
+
+    fut_last = raw["5m"][-1][4] if raw.get("5m") else None
+    fut_last_ts = raw["5m"][-1][0] if raw.get("5m") else None
+    basis_key = "basis_est_" + source
+    live_shift, record, basis_src = basis_shift(store.get(basis_key) or {}, spot, fut_last, fut_last_ts)
+    if basis_src in ("new_bar", "first", "held") and not cache_only:
+        store.set(basis_key, record)
+    # the live sample is a measurement, not a mapping: it must not move a level
+    shift = level_shift(source, live_shift)
+    residual = log_residual(store, source, spot, fut_last, fut_last_ts)
+
+    out = {}
+    for tf, bars in raw.items():
+        out[tf] = [(b[0], b[1] + shift, b[2] + shift, b[3] + shift, b[4] + shift, b[5])
+                   for b in bars]
+    out["_shift"] = shift
+    out["_live_shift"] = live_shift
+    out["_residual"] = residual
+    out["_basis_source"] = basis_src
+    out["_futures"] = fut_last
+    out["_futures_ts"] = fut_last_ts
+    # how far the newest bar sits from the live price, and how old it is: a
+    # lagging feed during a spike puts every level tens of points off the chart
+    age = (now_ts - fut_last_ts) if fut_last_ts else None
+    gap = ((spot - (fut_last + shift))
+           if (spot is not None and fut_last is not None) else None)
+    out["_newest_age_s"] = age
+    out["_gap_to_spot"] = gap
+    reasons = []
+    if td_key and source != "td":
+        # the fallback feed sits on a different scale: its daily high read 3867
+        # against Twelve Data's 3852 on the same day, so its levels are not his
+        reasons.append("الفييد الاحتياطي شغال، ومستوياته مش على مقياس شارتك")
+    if gap is not None and abs(gap) > STRESS_GAP_POINTS:
+        reasons.append("newest bar sits %.1f points from the live price" % gap)
+    behind = []
+    for tf, bars in raw.items():
+        closed = [int(b[0]) for b in bars if int(b[0]) + TF_SECONDS[tf] <= now_ts]
+        if not closed or closed[-1] < _newest_closed_start(tf, now_ts):
+            behind.append(tf)
+        if not closed or closed[-1] < _newest_closed_start(tf, now_ts) - TF_SECONDS[tf]:
+            # a frame that never came back after the outage: its levels are old
+            reasons.append("%s مش محدث" % tf)
+    out["_stressed"] = bool(reasons)
+    out["_stress_reason"] = "; ".join(reasons)
+    out["_quote"] = quote
+    out["_source"] = source
+    out["_cache_only"] = bool(cache_only)
+    # a command answered from cache can be one bar behind; say so rather than
+    # present a stale bar as the current one
+    out["_behind"] = behind if cache_only else []
+    out["_now"] = now_ts
+    return out
+
+
+def closed_bars(bundle, tf):
+    """Bars of one timeframe that have finished. The in-progress bar is excluded."""
+    step = TF_SECONDS[tf]
+    now_ts = bundle.get("_now") or time.time()
+    return [b for b in (bundle.get(tf) or []) if b[0] + step <= now_ts]
+
+
+def warm_cache(store, cfg):
+    """Force a refresh of every timeframe the ladders use."""
+    for tf in YF:
+        try:
+            fresh = fetch_yahoo(tf)
+            if tf == "4h":
+                fresh = resample(fresh, "4h", int(cfg["h4_anchor_utc_hour"]) * 3600)
+            store.save_tf_bars(tf, fresh)
+        except Exception as exc:  # noqa: BLE001
+            print("refresh failed for %s: %r" % (tf, exc))
+    return True
+
+
+# ---------------------------------------------- optional: Dukascopy tick path
+def market_open(dt):
+    wd = dt.weekday()
+    if wd == 5:
+        return False
+    if wd == 4 and dt.hour >= 21:
+        return False
+    if wd == 6 and dt.hour < 22:
+        return False
+    return True
+
+
+def fetch_hour(hour_dt):
+    url = DUKA.format(y=hour_dt.year, m=hour_dt.month, d=hour_dt.day, h=hour_dt.hour)
+    raw = _get(url, timeout=20, tries=2)
+    if not raw:
+        return []
+    data = lzma.decompress(raw)
+    base = int(hour_dt.replace(tzinfo=timezone.utc).timestamp())
+    agg = {}
+    for i in range(len(data) // 20):
+        off, _ask, bid, _av, _bv = struct.unpack(">IIIff", data[i * 20:(i + 1) * 20])
+        price = bid / 1000.0
+        if price <= 0:
+            continue
+        ts = base + off // 1000
+        minute = ts - ts % 60
+        bar = agg.get(minute)
+        if bar is None:
+            agg[minute] = [price, price, price, price, 1]
+        else:
+            bar[1] = max(bar[1], price)
+            bar[2] = min(bar[2], price)
+            bar[3] = price
+            bar[4] += 1
+    return [(m, v[0], v[1], v[2], v[3], v[4]) for m, v in sorted(agg.items())]
+
+
+def update_bars(store, days=12, workers=4, log=None):
+    """Optional tick backfill into bars_1m (only used when bars_source=dukascopy)."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    hour = now - timedelta(days=days)
+    done = 0
+    while hour < now:
+        key = hour.strftime("%Y%m%d%H")
+        if store.hour_status(key) is None:
+            if market_open(hour):
+                try:
+                    rows = fetch_hour(hour)
+                    if rows:
+                        store.insert_bars(rows)
+                        store.mark_hour(key, "ok")
+                        done += 1
+                    else:
+                        store.mark_hour(key, "empty")
+                except urllib.error.HTTPError:
+                    store.mark_hour(key, "missing")
+                except Exception:
+                    pass
+            else:
+                store.mark_hour(key, "closed")
+        hour += timedelta(hours=1)
+    if log:
+        log("dukascopy: %d hours added" % done)
+    return done

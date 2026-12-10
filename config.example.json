@@ -1,0 +1,13 @@
+{
+  "twelvedata_key": "",
+  "timezone": "Africa/Cairo",
+  "plan_time": "08:00",
+  "eod_time": "22:00",
+  "alert_interval_minutes": 5,
+  "approach_points": 8.0,
+  "calibration_max_age_hours": 12,
+  "chart_tf": "15m",
+  "chart_bars": 80,
+  "chart_levels": 8,
+  "muted": false
+}

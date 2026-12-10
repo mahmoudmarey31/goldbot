@@ -1,0 +1,11 @@
+data/
+token.txt
+config.json
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.blob
+*.png
+.venv/

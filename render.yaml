@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: goldbot
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: GOLDBOT_TOKEN
+        sync: false
+      - key: TWELVEDATA_KEY
+        sync: false
+      - key: CHAT_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
