@@ -82,7 +82,7 @@ def probe_sources():
             req = urllib.request.Request(url, headers=UA)
             with urllib.request.urlopen(req, timeout=12) as resp:
                 row["status"] = resp.status
-                body = resp.read(4000).decode("utf-8", "replace")
+                body = resp.read(200000).decode("utf-8", "replace")
             row["ok"] = True
             row["note"] = body[:220].replace("\n", " ")
             row["value"] = _probe_value(name, body)
