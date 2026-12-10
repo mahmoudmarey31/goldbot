@@ -37,14 +37,17 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     swept_high = candle2[2] > crh
     swept_low = candle2[3] < crl
     body_inside = crl < candle2[4] < crh
-    done = opened_inside and (swept_high or swept_low) and body_inside
+    # his rule (10 Dec): the wick takes the liquidity on ONE side. A candle that
+    # runs both edges of candle one is not a CRT.
+    swept_both = swept_high and swept_low
+    done = opened_inside and (swept_high or swept_low) and not swept_both and body_inside
     state = {
         "crh": crh, "crl": crl, "range": crh - crl,
         "candle1_ts": candle1[0], "candle2_ts": candle2[0],
         "candle3_ts": candle3[0] if candle3 else None,
         "candle3_open": candle3[1] if candle3 else None,
         "opened_inside": opened_inside, "body_inside": body_inside,
-        "swept_high": swept_high, "swept_low": swept_low,
+        "swept_high": swept_high, "swept_low": swept_low, "swept_both": swept_both,
         "sweep_side": "high" if swept_high else ("low" if swept_low else None),
         "complete": bool(done),
         "direction": None, "stop": None, "target": None,

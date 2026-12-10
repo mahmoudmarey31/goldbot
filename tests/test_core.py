@@ -1531,6 +1531,39 @@ def test_the_alert_cycle_holds_a_missed_zone_and_keeps_it_for_the_next_time():
     assert sent == []
 
 
+def test_a_candle_two_that_runs_both_sides_of_candle_one_is_not_a_crt():
+    from goldbot import crt
+    c1 = (0, 3755.0, 3797.5, 3755.7, 3790.0)
+    one_side = (3600, 3761.6, 3815.5, 3760.0, 3787.4)       # wick over the high only
+    both = (3600, 3761.6, 3815.5, 3719.0, 3787.4)           # over the high and under the low
+    st = crt._rung_state([c1, one_side], [])
+    assert st["complete"] is True and st["direction"] == "short" and st["swept_both"] is False
+    st = crt._rung_state([c1, both], [])
+    assert st["complete"] is False and st["swept_both"] is True and st["direction"] is None
+
+
+def test_a_zone_alert_needs_a_live_crt_on_the_same_side_and_range():
+    from goldbot import text_ar
+    t0 = 1796880000
+    cl = {"low": 3726.0, "high": 3731.0,
+          "events": [{"type": "fvg_retest", "tf": "5m",
+                      "level": {"label": "gap", "price": 3728.0, "bot": 3726.0, "top": 3731.0,
+                                "up": True, "tf": "5m"}, "key": "g"}]}
+    levels = [{"price": 3760.0, "label": "فوق"}]
+    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
+            "crl": 3720.0, "crh": 3768.0, "stop": 3720.0, "target": 3768.0}
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0, rungs=[], need_crt=True) == "no_crt"
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
+                                    rungs=[dict(rung, direction="short")], need_crt=True) == "no_crt"
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
+                                    rungs=[dict(rung, complete=False)], need_crt=True) == "no_crt"
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
+                                    rungs=[dict(rung, crl=3727.0)], need_crt=True) == "no_crt"   # zone below the range
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
+                                    rungs=[dict(rung, stop=3730.0)], need_crt=True) == "no_crt"   # stop already broken
+    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0, rungs=[rung], need_crt=True) is None
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

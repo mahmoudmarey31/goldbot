@@ -120,7 +120,29 @@ def zone_dead(cluster, price_his, bundle=None, offset=0.0):
     return zone_missed(cluster, price_his)
 
 
-def zone_hold_reason(cluster, price_his, levels, bundle=None, offset=0.0):
+def zone_crt_tie(cluster, price_his, rungs):
+    """The live W/D/4h/1h CRT this zone message belongs to, or None.
+
+    A zone alert is an entry inside a CRT: same side, sitting between its range
+    edges. The 5m and 15m levels in it only say where to enter. With no live
+    CRT there is nothing to enter, so a lone 5m or 15m zone is not a signal.
+    """
+    from .crt import stop_intact
+    direction, _ = zone_direction(cluster, price_his)
+    band_low, band_high = zone_band(cluster)
+    if direction not in ("long", "short") or band_low is None:
+        return None
+    for rung in (rungs or []):
+        if not rung.get("complete") or rung.get("direction") != direction:
+            continue
+        if not (stop_intact(rung, price_his) and not setup_spent(rung, price_his)):
+            continue
+        if rung["crl"] - 0.05 <= band_low and band_high <= rung["crh"] + 0.05:
+            return rung
+    return None
+
+
+def zone_hold_reason(cluster, price_his, levels, bundle=None, offset=0.0, rungs=None, need_crt=False):
     """Why a zone message must not go out, or None when it is a live signal.
 
     Two things are never pushed: an entry that is already gone (price has left
@@ -132,6 +154,8 @@ def zone_hold_reason(cluster, price_his, levels, bundle=None, offset=0.0):
     band_low, band_high = zone_band(cluster)
     if direction not in ("long", "short") or band_low is None or (band_high - band_low) <= 0:
         return None            # no side or no width: handled where the message is built
+    if need_crt and zone_crt_tie(cluster, price_his, rungs) is None:
+        return "no_crt"
     if zone_dead(cluster, price_his, bundle, offset) or zone_missed(cluster, price_his):
         return "missed_entry"
     if not targets_beyond(levels, band_low, band_high, direction, price_his=price_his):

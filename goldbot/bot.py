@@ -709,7 +709,8 @@ class GoldBot:
             # an entry already gone is not an alert: it would read as a signal
             # arriving late, which is the complaint we are fixing
             hold = (text_ar.zone_hold_reason(cluster, snap["price_his"], snap["lvl"]["levels"],
-                                             snap["bundle"], snap.get("offset") or 0.0)
+                                             snap["bundle"], snap.get("offset") or 0.0,
+                                             rungs=(snap.get("crt") or {}).get("rungs"), need_crt=True)
                     if priority == "zone" else None)
             if hold:
                 held.append((hold, log_line,
