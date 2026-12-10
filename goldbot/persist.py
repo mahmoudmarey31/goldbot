@@ -172,6 +172,7 @@ class StateSync(threading.Thread):
         self.last_ts = 0.0
         self.saves = 0
         self.failures = 0
+        self.last_error = None
 
     def _mtime(self):
         try:
@@ -199,6 +200,7 @@ class StateSync(threading.Thread):
             return True
         except Exception as exc:  # noqa: BLE001
             self.failures += 1
+            self.last_error = repr(exc)[:300]
             self.log("state save failed: %r" % (exc,))
             return False
 

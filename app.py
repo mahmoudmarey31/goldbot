@@ -60,6 +60,7 @@ def health(bot, store, sync):
         "trail": pos.get("trail"),
         "state_saves": sync.saves if sync else None,
         "state_failures": sync.failures if sync else None,
+        "state_error": sync.last_error if sync else None,
         "state_backend": type(sync.blob).__name__ if sync else None,
         "telegram_offset": store.get("tg_offset"),
         "alerts": "muted" if bot.cfg["muted"] else "on",
@@ -143,7 +144,10 @@ def make_handler(bot, store, sync, blob):
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > 64 * 1024 * 1024:
                 return self._send(400, {"ok": False, "error": "bad length"})
-            data = self.rfile.read(length)
+            try:
+                data = self.rfile.read(length)
+            except Exception as exc:  # noqa: BLE001
+                return self._send(400, {"ok": False, "error": repr(exc)[:200]})
             if not persist.looks_healthy(data):
                 return self._send(400, {"ok": False, "error": "not a database"})
             blob.save(data)
