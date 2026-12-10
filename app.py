@@ -146,6 +146,23 @@ def make_handler(bot, store, sync, blob):
                     return self._send(200, bars_report(bot, store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/calibrate":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    q = dict(x.split("=", 1) for x in query.split("&") if "=" in x)
+                    ref, fp = float(q["ref"]), float(q["feed"])
+                    import time as _t
+                    if abs(ref - fp) > float(bot.cfg["calibration_sane_band"]):
+                        return self._send(400, {"ok": False, "error": "offset outside sane band"})
+                    store.set("calibration", {"offset": ref - fp, "ref_price": ref, "feed_price": fp,
+                                              "symbol": bot.cfg["symbol"], "ts": _t.time(),
+                                              "method": q.get("method", "screenshot, same-minute feed bar")})
+                    bot.send_text("تمت المعايرة على شاشتك. الفرق بين الفيد وشارتك %+.2f نقطة، "
+                                  "وكل الأرقام من دلوقتي على مقياس شارتك." % (ref - fp))
+                    return self._send(200, {"ok": True, "offset": ref - fp})
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/pushplan":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
