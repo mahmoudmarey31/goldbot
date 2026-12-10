@@ -1267,6 +1267,7 @@ def test_nothing_is_pushed_until_the_nasdaq_is_calibrated():
     store = Store(os.path.join(d, "goldbot.sqlite"))
     cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
     sent = []
+    cfg.data["require_calibration"] = True
     bot = GoldBot(cfg, store, log=lambda m: None)
     bot.send_text = lambda *a, **k: sent.append(a)
     bot.send_photo = lambda *a, **k: sent.append(a)
@@ -1307,6 +1308,18 @@ def test_a_gold_calibration_is_not_used_on_the_nasdaq():
     assert bot.calib() is None, "gold's offset must not land on a Nasdaq chart"
     store.set("calibration", {"offset": 12.5, "ref_price": 26500.0, "ts": 1, "symbol": "USTEC"})
     assert bot.calib()["offset"] == 12.5
+
+
+def test_uncalibrated_messages_carry_the_feed_scale_tag_once():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    assert bot.pushes_gated() is False
+    t = bot.tagged("x")
+    assert t.startswith(bot.SCALE_TAG) and bot.tagged(t) == t
+    store.set("calibration", {"offset": 1.0, "ref_price": 26500.0, "ts": 1, "symbol": "USTEC"})
+    assert bot.tagged("x") == "x"
 
 
 if __name__ == "__main__":

@@ -104,8 +104,17 @@ class GoldBot:
                 "verdict": verdict, "blackout": blackout}
 
     # --------------------------------------------------------------- sending
+    SCALE_TAG = "المستويات على سكيل الفيد (ناسداك)، مش على شارتك. معايره لما تبعتلي سعرك."
+
+    def tagged(self, text):
+        """Until he calibrates, every message says its numbers are not on his chart."""
+        if self.calib() is None and self.SCALE_TAG not in text:
+            return self.SCALE_TAG + "\n" + text
+        return text
+
     def send_text(self, text, chat_id=None):
         chat_id = chat_id or self.cfg.get("chat_id")
+        text = self.tagged(text)
         if self.cfg.get("pushes_off"):
             self.log("[paused, not sent] " + text)
             return None
@@ -122,6 +131,7 @@ class GoldBot:
 
     def send_photo(self, path, text, chat_id=None):
         chat_id = chat_id or self.cfg.get("chat_id")
+        text = self.tagged(text)
         if self.cfg.get("pushes_off"):
             self.log("[paused, chart not sent] " + text)
             return None
@@ -385,7 +395,7 @@ class GoldBot:
         feed's scale, which is not his. His own commands still answer (the
         chart says "feed scale"); the bot just does not speak first.
         """
-        return bool(self.cfg.get("require_calibration", True)) and self.calib() is None
+        return bool(self.cfg.get("require_calibration", False)) and self.calib() is None
 
     def do_pos(self, args, chat_id=None):
         try:

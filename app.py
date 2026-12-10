@@ -146,6 +146,14 @@ def make_handler(bot, store, sync, blob):
                     return self._send(200, bars_report(bot, store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/pushplan":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    text = bot.do_plan()
+                    return self._send(200, {"ok": True, "sent": bool(text), "text": text})
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/feedtest":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})

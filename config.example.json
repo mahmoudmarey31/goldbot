@@ -25,6 +25,7 @@
   "chat_id": 0,
   "twelvedata_key": "",
   "pushes_off": false,
+  "require_calibration": false,
   "feed_provider": "cnbc",
   "feed_symbol": "@ND.1",
   "zone_levels_per_side": 2,
