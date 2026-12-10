@@ -1732,6 +1732,19 @@ def test_a_dead_feed_serves_the_cache_marked_out_of_step_instead_of_dying():
     assert store.get("futures_down_until") and store.get("td_down_until"), store.data
 
 
+def test_a_spent_daily_budget_backs_off_to_the_next_utc_midnight():
+    """Retrying a daily cap every five minutes only burns the next day's start."""
+    from goldbot import feed
+    now = 1796930400
+    midnight = feed._next_utc_midnight(now)
+    assert midnight - now <= 24 * 3600 and midnight % 86400 == 0, (now, midnight)
+    assert feed._is_daily_cap(RuntimeError(
+        "twelvedata: 429 You have run out of API credits for the day. 833 API credits "
+        "were used, with the current limit being 800."))
+    assert feed._is_daily_cap(RuntimeError("twelvedata: 429 per minute")) is False
+    assert feed._is_daily_cap(RuntimeError("twelvedata: no bars for 1h")) is False
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

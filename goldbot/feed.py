@@ -382,6 +382,19 @@ TD_INTERVAL = {"5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day
 TD_SIZE = {"5m": 300, "15m": 300, "1h": 300, "4h": 300, "1d": 250, "1w": 120}
 
 
+def _is_daily_cap(exc):
+    """True when twelve data says the day's credits are gone, so retrying is waste."""
+    text = str(exc).lower()
+    return "run out of api credits" in text or "credits for the day" in text
+
+
+def _next_utc_midnight(now_ts):
+    """When the free plan's daily budget comes back: 00:00 UTC, 02:00 in Cairo."""
+    dt = datetime.utcfromtimestamp(now_ts)
+    nxt = datetime(dt.year, dt.month, dt.day) + timedelta(days=1)
+    return int(calendar.timegm(nxt.timetuple()))
+
+
 def fetch_td(tf, key, timeout=20):
     """Bars for one timeframe straight off Twelve Data, on the spot scale already.
 
@@ -391,7 +404,18 @@ def fetch_td(tf, key, timeout=20):
     interval = TD_INTERVAL[tf]
     url = ("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=%s"
            "&outputsize=%d&timezone=UTC&apikey=%s" % (interval, TD_SIZE[tf], key))
-    data = json.loads(_get(url, timeout=timeout, tries=2))
+    try:
+        raw = _get(url, timeout=timeout, tries=2)
+    except Exception as exc:  # noqa: BLE001
+        # the body says which limit was hit: a spent daily budget must stop the
+        # retries until it resets, not cost two attempts every five minutes
+        body = ""
+        try:
+            body = (exc.read() or b"").decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        raise RuntimeError("twelvedata: %r %s" % (exc, body[:200]))
+    data = json.loads(raw)
     if data.get("status") == "error":
         raise RuntimeError("twelvedata: %s" % (data.get("message") or "error"))
     values = data.get("values") or []
@@ -640,8 +664,11 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False):
         else:
             # never mix the two providers in one bundle: one frame we cannot
             # serve from twelve data puts the whole batch on the fallback
-            wait = 0 if isinstance(failed, BudgetDeferred) else (
-                60 if _is_minute_cap(failed) else TD_BACKOFF_SECONDS)
+            if _is_daily_cap(failed):
+                wait = max(1, _next_utc_midnight(now_ts) - int(now_ts))
+            else:
+                wait = 0 if isinstance(failed, BudgetDeferred) else (
+                    60 if _is_minute_cap(failed) else TD_BACKOFF_SECONDS)
             if wait:
                 store.set("td_down_until", int(now_ts) + wait)
             if callable(log):
