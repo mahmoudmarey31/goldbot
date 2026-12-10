@@ -120,6 +120,25 @@ def zone_dead(cluster, price_his, bundle=None, offset=0.0):
     return zone_missed(cluster, price_his)
 
 
+def zone_hold_reason(cluster, price_his, levels, bundle=None, offset=0.0):
+    """Why a zone message must not go out, or None when it is a live signal.
+
+    Two things are never pushed: an entry that is already gone (price has left
+    the band on the trade's side, even after a break that is still "live"), and
+    a setup with no target level ahead, which is not a signal. Both are held,
+    not marked sent, so the same zone fires fresh when it becomes valid again.
+    """
+    direction, _ = zone_direction(cluster, price_his)
+    band_low, band_high = zone_band(cluster)
+    if direction not in ("long", "short") or band_low is None or (band_high - band_low) <= 0:
+        return None            # no side or no width: handled where the message is built
+    if zone_dead(cluster, price_his, bundle, offset) or zone_missed(cluster, price_his):
+        return "missed_entry"
+    if not targets_beyond(levels, band_low, band_high, direction, price_his=price_his):
+        return "no_target"
+    return None
+
+
 def entry_left_nothing(direction, price_his, stop, target):
     """True when what is left to gain from here is smaller than what is at risk.
 

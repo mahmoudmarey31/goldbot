@@ -117,6 +117,31 @@ def bars_report(bot, store):
             "feed_suspect": bot.feed_suspect()}
 
 
+def audit_report(bot, store):
+    """Read-only: what was sent, and the last CRT candle pairs with the rule applied."""
+    from goldbot import feed as feed_mod
+    from goldbot import crt as crt_mod
+    calib = bot.calib() or {}
+    off = float(calib.get("offset", 0.0))
+    bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=True)
+    frames = {}
+    for htf, _ltf in crt_mod.LADDER:
+        bars = feed_mod.closed_bars(bundle, htf)
+        pairs = []
+        for i in range(max(1, len(bars) - 8), len(bars)):
+            c1, c2 = bars[i - 1], bars[i]
+            crh, crl = c1[2] + off, c1[3] + off
+            o, h, l, c = (x + off for x in c2[1:5])
+            pairs.append({"c1_ts": c1[0], "c2_ts": c2[0], "crh": round(crh, 2), "crl": round(crl, 2),
+                          "c2": [round(o, 2), round(h, 2), round(l, 2), round(c, 2)],
+                          "open_inside": crl <= o <= crh, "wick_out": h > crh or l < crl,
+                          "swept_both": h > crh and l < crl,
+                          "close_inside": crl < c < crh})
+        frames[htf] = {"crt_frame": htf in crt_mod.CRT_FRAMES, "pairs": pairs}
+    return {"ok": True, "offset": off, "sent_log": store.get("sent_log") or [],
+            "missed_log": store.get("missed_log") or [], "frames": frames}
+
+
 def make_handler(bot, store, sync, blob):
     admin = (os.environ.get("ADMIN_KEY") or "").strip()
 
@@ -144,6 +169,13 @@ def make_handler(bot, store, sync, blob):
                     return self._send(404, {"ok": False, "error": "not found"})
                 try:
                     return self._send(200, bars_report(bot, store))
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/audit":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    return self._send(200, audit_report(bot, store))
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/calibrate":

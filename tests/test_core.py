@@ -1491,6 +1491,46 @@ def test_the_viewer_never_gets_his_trade_or_results():
     assert out == [(222, "zone why")] or "zone why" in out[0][1], out
 
 
+def test_a_fired_break_whose_entry_is_gone_or_has_no_target_is_held_not_pushed():
+    from goldbot import text_ar
+    t0 = 1796880000
+    # his 21:07 message: a short through 3714.43-3719.02, price already below, no level ahead
+    cl = {"low": 3714.43, "high": 3719.02,
+          "events": [{"type": "break", "tf": "15m", "bar": (t0, 3719.0, 3719.5, 3713.0, 3713.5),
+                      "level": {"label": "قاع", "price": 3714.43, "bot": 3714.43, "top": 3719.02,
+                                "kind": "low", "tf": "15m"},
+                      "key": "break|x"}]}
+    bundle = {"15m": [(t0, 3719.0, 3719.5, 3713.0, 3713.5)], "_now": t0 + 900}
+    levels = [{"price": 3722.0, "label": "فوق"}]            # nothing below price
+    assert text_ar.zone_dead(cl, 3712.0, bundle) is False   # the old gate let it through
+    assert text_ar.zone_hold_reason(cl, 3712.0, levels, bundle) == "missed_entry"
+    # price back inside the band: the retest is live, but still no target ahead
+    assert text_ar.zone_hold_reason(cl, 3716.0, levels, bundle) == "no_target"
+    # a target ahead and price inside the band: this one goes out
+    ahead = levels + [{"price": 3700.0, "label": "هدف"}]
+    assert text_ar.zone_hold_reason(cl, 3716.0, ahead, bundle) is None
+    assert "فات" not in text_ar.zone_alert(cl, 3716.0, ahead)
+    assert "هدف ١: 3700.00" in text_ar.zone_alert(cl, 3716.0, ahead)
+
+
+def test_the_alert_cycle_holds_a_missed_zone_and_keeps_it_for_the_next_time():
+    import tempfile
+    from goldbot import text_ar
+    bot, store = _bot_with_position(tempfile.mkdtemp(), "long", 1.0, 0.5)
+    store.set("position", None)
+    sent = []
+    bot.send_text = lambda text, chat_id=None: sent.append(text)
+    t0 = 1796880000
+    cl = {"low": 3714.43, "high": 3719.02,
+          "events": [{"type": "break", "tf": "15m", "bar": (t0, 3719.0, 3719.5, 3713.0, 3713.5),
+                      "level": {"label": "قاع", "price": 3714.43, "bot": 3714.43, "top": 3719.02,
+                                "kind": "low", "tf": "15m"},
+                      "key": "break|x"}]}
+    snap = {"price_his": 3712.0, "bundle": {"15m": [], "_now": t0}, "lvl": {"levels": []}, "offset": 0.0}
+    assert text_ar.zone_hold_reason(cl, snap["price_his"], snap["lvl"]["levels"], snap["bundle"]) == "missed_entry"
+    assert sent == []
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

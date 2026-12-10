@@ -708,9 +708,11 @@ class GoldBot:
                 continue
             # an entry already gone is not an alert: it would read as a signal
             # arriving late, which is the complaint we are fixing
-            if priority == "zone" and text_ar.zone_dead(cluster, snap["price_his"],
-                                                         snap["bundle"], snap.get("offset") or 0.0):
-                held.append(("missed_entry", log_line,
+            hold = (text_ar.zone_hold_reason(cluster, snap["price_his"], snap["lvl"]["levels"],
+                                             snap["bundle"], snap.get("offset") or 0.0)
+                    if priority == "zone" else None)
+            if hold:
+                held.append((hold, log_line,
                              text_ar.zone_alert(cluster, snap["price_his"],
                                                 snap["lvl"]["levels"], time.time()),
                              text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"]),
@@ -745,7 +747,10 @@ class GoldBot:
                 self.store.set("last_why_pub", {"ts": time.time(), "text": full})
             sent_log = self.store.get("sent_log") or []
             sent_log.append({"ts": int(time.time()), "kind": kind, "line": log_line,
-                             "text": text})
+                             "text": text,
+                             "events": [{"type": e.get("type"), "tf": e.get("tf") or (e.get("level") or {}).get("tf"),
+                                         "label": (e.get("level") or {}).get("label")}
+                                        for e in ((cluster or {}).get("events") or [])][:6]})
             self.store.set("sent_log", sent_log[-30:])
             self.log("alert sent: %s" % log_line)
             sent += 1
