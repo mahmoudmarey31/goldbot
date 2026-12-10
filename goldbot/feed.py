@@ -49,6 +49,7 @@ def configure(cfg):
     STATE["provider"] = cfg.get("feed_provider", "twelvedata")
     STATE["feed_symbol"] = cfg.get("feed_symbol", "GC=F")
     STATE["symbol"] = cfg.get("symbol", "XAUUSD")
+    STATE["yahoo_symbol"] = cfg.get("yahoo_symbol", "NQ=F")
     return STATE
 
 
@@ -208,6 +209,8 @@ def _get(url, timeout=8, tries=2):
 # --------------------------------------------------------------------- quote
 def live_price():
     """Last price on the feed's own scale. dict(price,bid,ask,source,ts) or None."""
+    if STATE["provider"] == "cnbc":
+        return _cnbc_quote() or _yahoo_quote()
     if STATE["provider"] == "yahoo":
         return _yahoo_quote()
     try:
@@ -251,6 +254,89 @@ def resample(bars, tf, anchor=0):
     return out
 
 
+# ------------------------------------------------------------------- CNBC
+# CNBC's chart service carries the CME Nasdaq-100 future (@ND.1, the same
+# contract as Yahoo's NQ=F: identical day high/low/open) around the clock. It
+# serves one-minute bars for two sessions, five-minute bars for ten days, and
+# native daily and weekly bars. Intraday frames above 5m are built from the
+# five-minute bars so they share one clock; the weekly frame is CNBC's own.
+CNBC_CHART = "https://ts-api.cnbc.com/harmony/app/charts/%s.json?symbol=%s&interval=%s&exthrs=1&realTime=true"
+CNBC_QUOTE = ("https://quote.cnbc.com/quote-html-webservice/quote.htm?symbols=%s"
+              "&requestMethod=quick&noform=1&partnerId=2&fund=1&exthrs=1&output=json")
+_CNBC_MEMO = {}
+
+
+def _cnbc_symbol():
+    return urllib.parse.quote(STATE.get("feed_symbol") or "@ND.1", safe="")
+
+
+def _cnbc_chart(rng, interval):
+    key = (rng, interval, STATE.get("feed_symbol"))
+    hit = _CNBC_MEMO.get(key)
+    if hit and time.time() - hit[0] < 20:
+        return hit[1]
+    data = json.loads(_get(CNBC_CHART % (rng, _cnbc_symbol(), interval), timeout=20, tries=3))
+    rows = (data.get("barData") or {}).get("priceBars") or []
+    bars = []
+    for r in rows:
+        try:
+            ts = int(r["tradeTimeinMills"]) // 1000
+            bars.append((ts, float(r["open"]), float(r["high"]), float(r["low"]),
+                         float(r["close"]), 0.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not bars:
+        raise RuntimeError("cnbc returned no bars for %s/%s" % (rng, interval))
+    bars.sort()
+    _CNBC_MEMO[key] = (time.time(), bars)
+    return bars
+
+
+def _weekend_print(ts):
+    """True for a bar stamped while the CME is shut: Friday 22:00 UTC to Sunday 22:00 UTC."""
+    dt = datetime.fromtimestamp(ts, timezone.utc)
+    wd, hr = dt.weekday(), dt.hour
+    return (wd == 4 and hr >= 22) or wd == 5 or (wd == 6 and hr < 22)
+
+
+def cnbc_bars(tf, cfg):
+    if tf == "1w":
+        return _cnbc_chart("5Y", "1W")
+    five = [b for b in _cnbc_chart("5D", "5") if not _weekend_print(b[0])]
+    if tf == "5m":
+        return five
+    anchor = {"4h": int(cfg.get("h4_anchor_utc_hour", 0)) * 3600,
+              "1d": int(cfg.get("day_anchor_utc_hour", 0)) * 3600}.get(tf, 0)
+    out = resample(five, tf, anchor)
+    # the oldest bucket is cut short by the ten-day window: a half candle would
+    # read as a real one, so it is dropped
+    if out and five[0][0] > out[0][0]:
+        out = out[1:]
+    if tf == "1d":
+        # the hour of Sunday-evening trading is Monday's candle, not a day of
+        # its own: an index CFD has no Sunday candle
+        merged = []
+        for b in out:
+            if merged and datetime.fromtimestamp(merged[-1][0], timezone.utc).weekday() == 6:
+                sun = merged.pop()
+                b = (b[0], sun[1], max(sun[2], b[2]), min(sun[3], b[3]), b[4], sun[5] + b[5])
+            merged.append(b)
+        out = merged
+    return out
+
+
+def _cnbc_quote():
+    """The future's last price from CNBC's quote service, or None."""
+    try:
+        data = json.loads(_get(CNBC_QUOTE % _cnbc_symbol(), timeout=10, tries=2))
+        row = ((data.get("QuickQuoteResult") or {}).get("QuickQuote") or [{}])[0]
+        price = float(row["last"])
+        ts = float(row.get("last_time_msec") or 0) / 1000.0 or time.time()
+    except Exception:  # noqa: BLE001
+        return None
+    return {"price": price, "bid": price, "ask": price, "source": "cnbc", "ts": ts}
+
+
 def _yahoo_quote():
     """The futures feed's own last price, for an instrument with no spot series."""
     try:
@@ -269,7 +355,8 @@ def _yahoo_quote():
 def fetch_yahoo(tf, symbol=None, with_meta=False):
     """Bars in the feed's own space for one timeframe."""
     interval, rng = YF[tf]
-    sym = urllib.parse.quote(symbol or STATE["feed_symbol"], safe="")
+    default = STATE.get("yahoo_symbol", "NQ=F") if STATE["provider"] == "cnbc" else STATE["feed_symbol"]
+    sym = urllib.parse.quote(symbol or default, safe="")
     url = "%s?interval=%s&range=%s" % (YAHOO % sym, interval, rng)
     data = json.loads(_get(url, timeout=15, tries=3))
     res = (data.get("chart", {}).get("result") or [None])[0]
@@ -353,7 +440,7 @@ def level_shift(source, live_shift):
     calibrated against, so they are used raw: his offset is the only mapping.
     Only the futures feed sits on a different scale and needs aligning.
     """
-    if STATE["provider"] == "yahoo":
+    if STATE["provider"] in ("yahoo", "cnbc"):
         # one feed for both quote and bars: there is no second scale to align,
         # so his calibration offset is the only mapping and nothing else moves
         return 0.0
@@ -382,6 +469,14 @@ def log_residual(store, source, spot, bar_close, bar_ts):
 
 
 def _yahoo_bars(tf, cfg):
+    """One frame of bars from the configured provider (CNBC first, Yahoo behind it)."""
+    if STATE["provider"] == "cnbc":
+        try:
+            return cnbc_bars(tf, cfg)
+        except Exception as exc:  # noqa: BLE001
+            log = cfg.get("_log")
+            if callable(log):
+                log("cnbc bars failed for %s (%r), asking yahoo" % (tf, exc))
     fresh = fetch_yahoo(tf)
     if tf == "4h":
         fresh = resample(fresh, "4h", int(cfg["h4_anchor_utc_hour"]) * 3600)
@@ -620,9 +715,7 @@ def warm_cache(store, cfg):
     """Force a refresh of every timeframe the ladders use."""
     for tf in YF:
         try:
-            fresh = fetch_yahoo(tf)
-            if tf == "4h":
-                fresh = resample(fresh, "4h", int(cfg["h4_anchor_utc_hour"]) * 3600)
+            fresh = _yahoo_bars(tf, cfg)
             store.save_tf_bars(tf, fresh)
         except Exception as exc:  # noqa: BLE001
             print("refresh failed for %s: %r" % (tf, exc))

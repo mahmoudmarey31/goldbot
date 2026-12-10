@@ -1262,6 +1262,41 @@ def test_a_twelve_data_key_does_not_freeze_a_yahoo_feed():
         feed.bars_bundle = real
 
 
+def test_nothing_is_pushed_until_the_nasdaq_is_calibrated():
+    d = tempfile.mkdtemp()
+    store = Store(os.path.join(d, "goldbot.sqlite"))
+    cfg = Config(Path(__file__).resolve().parents[1] / "config.example.json")
+    sent = []
+    bot = GoldBot(cfg, store, log=lambda m: None)
+    bot.send_text = lambda *a, **k: sent.append(a)
+    bot.send_photo = lambda *a, **k: sent.append(a)
+    assert bot.pushes_gated() is True
+    assert bot.alerts_check() == []
+    assert bot.do_plan() is None and bot.do_eod() is None
+    assert sent == [], "no first word before he calibrates"
+    store.set("calibration", {"offset": 1.0, "ref_price": 26500.0, "ts": 1, "symbol": "USTEC"})
+    assert bot.pushes_gated() is False
+
+
+def test_cnbc_bars_drop_weekend_prints_and_fold_sunday_into_monday():
+    from goldbot.config import Config as C
+    cfg = C(Path(__file__).resolve().parents[1] / "config.example.json")
+    base = 1796515200  # Sun 2026-12-06 00:00 UTC
+    five = [(base + 82800 + i * 300, 100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i, 0.0) for i in range(12)]
+    five += [(base + 86400 + 3600 + i * 300, 120.0 + i, 121.0 + i, 119.0 + i, 120.5 + i, 0.0) for i in range(12)]
+    saved = feed._cnbc_chart
+    feed._cnbc_chart = lambda rng, iv: [(base - 172800 + 3600 * 10, 80.0, 81.0, 79.0, 80.5, 0.0),
+                                        (base - 86400 + 3600 * 22, 90.0, 95.0, 85.0, 91.0, 0.0)] + five
+    try:
+        assert feed._weekend_print(base - 86400 + 3600 * 22) is True      # Sat 22:00 UTC
+        assert feed._weekend_print(base + 82800) is False                 # Sun 23:00 UTC
+        days = feed.cnbc_bars("1d", cfg)
+        assert len(days) == 1, days                                       # one Monday candle, no Sat/Sun ones
+        assert days[0][1] == 100.0                                        # opens with Sunday evening
+    finally:
+        feed._cnbc_chart = saved
+
+
 def test_a_gold_calibration_is_not_used_on_the_nasdaq():
     d = tempfile.mkdtemp()
     store = Store(os.path.join(d, "goldbot.sqlite"))

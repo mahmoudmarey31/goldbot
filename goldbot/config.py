@@ -6,8 +6,9 @@ from pathlib import Path
 DEFAULTS = {
     # his instrument: Exness US Tech 100 (USTEC). Switched from gold on 10 Dec.
     "symbol": "USTEC",
-    "feed_provider": "yahoo",      # twelvedata = gold's spot series, yahoo = the CME future
-    "feed_symbol": "NQ=F",
+    "feed_provider": "cnbc",       # cnbc = CME Nasdaq future (yahoo behind it), twelvedata = old gold spot series
+    "feed_symbol": "@ND.1",
+    "yahoo_symbol": "NQ=F",
     "zone_levels_per_side": 2,
     "timezone": "Africa/Cairo",
     "plan_time": "08:00",

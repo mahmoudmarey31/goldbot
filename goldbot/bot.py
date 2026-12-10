@@ -181,6 +181,9 @@ class GoldBot:
         return suspect
 
     def do_plan(self, chat_id=None):
+        if chat_id is None and self.pushes_gated():
+            self.log("plan not sent: no calibration on this symbol yet")
+            return None
         snap = self.snapshot()
         if self.feed_suspect():
             # a plan built on the wrong scale is worse than no plan
@@ -198,6 +201,9 @@ class GoldBot:
         return text
 
     def do_eod(self, chat_id=None):
+        if chat_id is None and self.pushes_gated():
+            self.log("eod not sent: no calibration on this symbol yet")
+            return None
         if self.feed_suspect():
             return self.no_numbers(chat_id, scheduled=True)
         snap = self.snapshot()
@@ -372,6 +378,15 @@ class GoldBot:
             return None
         return calib
 
+    def pushes_gated(self):
+        """True while nothing may be pushed on his own: no calibration for this symbol.
+
+        Until he gives a price off his USTEC chart every number is on the
+        feed's scale, which is not his. His own commands still answer (the
+        chart says "feed scale"); the bot just does not speak first.
+        """
+        return bool(self.cfg.get("require_calibration", True)) and self.calib() is None
+
     def do_pos(self, args, chat_id=None):
         try:
             side = (args[0] or "").lower()
@@ -505,6 +520,9 @@ class GoldBot:
 
     def alerts_check(self, max_messages=2):
         """One alert cycle. Events in the same zone become one message."""
+        if self.pushes_gated():
+            self.log("alerts held: no calibration on this symbol yet")
+            return []
         if not self.cfg.get("chat_id"):
             self.log("no chat id yet")
             return 0

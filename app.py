@@ -95,6 +95,28 @@ def selftest(bot):
         bot.cache_only = False
 
 
+def bars_report(bot, store):
+    """A live pull of every frame from this machine's address, with its gaps."""
+    from collections import Counter
+    from goldbot import feed as feed_mod
+    bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=False)
+    frames = {}
+    for tf in ("5m", "15m", "1h", "4h", "1d", "1w"):
+        rows = bundle.get(tf) or []
+        step = feed_mod.TF_SECONDS[tf]
+        gaps = Counter(rows[i + 1][0] - rows[i][0] for i in range(len(rows) - 1))
+        frames[tf] = {"bars": len(rows),
+                      "first": rows[0][0] if rows else None,
+                      "last": rows[-1][0] if rows else None,
+                      "last_close": rows[-1][4] if rows else None,
+                      "gaps_over_step": {str(k): v for k, v in sorted(gaps.items()) if k != step}}
+    quote = bundle.get("_quote") or {}
+    return {"ok": True, "provider": feed_mod.STATE["provider"], "symbol": feed_mod.STATE["feed_symbol"],
+            "quote": quote, "stressed": bundle.get("_stressed"),
+            "stress_reason": bundle.get("_stress_reason"), "frames": frames,
+            "feed_suspect": bot.feed_suspect()}
+
+
 def make_handler(bot, store, sync, blob):
     admin = (os.environ.get("ADMIN_KEY") or "").strip()
 
@@ -117,6 +139,13 @@ def make_handler(bot, store, sync, blob):
                     key = part[2:]
             if path in ("/", "/health"):
                 return self._send(200, health(bot, store, sync))
+            if path == "/bars":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    return self._send(200, bars_report(bot, store))
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/feedtest":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
