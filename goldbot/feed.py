@@ -88,19 +88,28 @@ STRESS_GAP_POINTS = 7.5
 
 
 def _get(url, timeout=8, tries=2):
+    """Fetch, with a second Yahoo host and a slower retry when it says 429.
+
+    Yahoo answers a datacenter address with 429 in bursts; the second host and
+    the longer pause are what got a quote back after the first refusal.
+    """
     last = None
     for attempt in range(tries):
+        target = url
+        if attempt and "query1.finance.yahoo.com" in url:
+            target = url.replace("query1.finance.yahoo.com", "query2.finance.yahoo.com")
         try:
-            req = urllib.request.Request(url, headers=UA)
+            req = urllib.request.Request(target, headers=UA)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise
             last = exc
+            time.sleep((3.0 if exc.code == 429 else 0.8) * (attempt + 1))
         except Exception as exc:  # noqa: BLE001
             last = exc
-        time.sleep(0.8 * (attempt + 1))
+            time.sleep(0.8 * (attempt + 1))
     raise last
 
 
