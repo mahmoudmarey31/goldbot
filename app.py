@@ -177,6 +177,7 @@ def plaintext(bot, store):
                 "stress_active": store.get("stress_active"),
                 "td_down_until": store.get("td_down_until"),
                 "futures_down_until": store.get("futures_down_until"),
+                "level_report_next": bot.level_report_next(snap),
                 "plan": plan}
     finally:
         bot.cache_only = False

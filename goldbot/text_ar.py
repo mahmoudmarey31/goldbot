@@ -742,31 +742,47 @@ def short_target_line(n, price, label=None):
     return "هدف %s: %s%s" % (n, p(price), tail)
 
 
-def zone_alert(cluster, price_his, levels=None, now_ts=None, rung=None):
-    """A level event, entry-free: the side it points at and what happened.
-
-    No entry, no stop and no target: those existed to turn a level into a trade,
-    and the 5m/15m entries that came out of that were the part a third-party
-    feed could not support.
-    """
-    direction, dir_note = zone_direction(cluster, price_his)
-    band_low, band_high = zone_band(cluster)
-    if band_low is not None and band_high is not None and (band_high - band_low) >= 0.05:
-        head = "منطقة %s - %s" % (p(band_low), p(band_high))
+def level_line(ev, price_his):
+    """One level and what happened at it: no side, no trade, just the fact."""
+    lv = ev.get("level") or {}
+    price = lv.get("price")
+    label = lv.get("label") or ""
+    kind = ev.get("type")
+    if kind == "break":
+        what = "كسره"
+    elif kind == "sweep":
+        what = "سحبه ورجع جوه"
+    elif kind == "asia_touch":
+        what = "اتلمس"
+    elif price is not None and price_his is not None:
+        what = "قرب منه، الفرق %s نقطة" % p(abs(float(price) - float(price_his)))
     else:
-        head = "مستوى %s" % p(cluster["low"])
-    rows = [dir_line(direction, dir_note), head]
-    for ev in cluster.get("events", []):
-        rows.append("- " + _reason_line(ev, price_his))
+        what = "قرب منه"
+    return "%s %s: %s" % (p(price), label, what)
+
+
+def level_report(events, price_his):
+    """Every level that moved in one cycle, in one message, with no direction.
+
+    A side on a level report is a claim the level itself does not make: the same
+    level read as a break one minute and a return the next handed him بيع then
+    شرا on the same price inside twelve minutes (11 Dec). The side belongs to a
+    completed CRT block, where it is the rung's own.
+    """
+    rows = ["مستويات اتحركت:"]
+    for ev in events:
+        rows.append("- " + level_line(ev, price_his))
     return "\n".join(rows)
+
+
+def zone_alert(cluster, price_his, levels=None, now_ts=None, rung=None):
+    """Kept for the older call sites: the same level report, no direction."""
+    return level_report(cluster.get("events") or [], price_his)
 
 
 def zone_alert_full(cluster, price_his, levels=None, rung=None):
-    """The same level report with the price and, when one exists, the frame's own rung."""
-    rows = [zone_alert(cluster, price_his), "السعر دلوقتي %s." % p(price_his)]
-    if rung and rung.get("direction") in ("long", "short"):
-        rows.append(rung_line(rung))
-    return "\n".join(rows)
+    """The same report with the price under it."""
+    return level_report(cluster.get("events") or [], price_his) + "\nالسعر دلوقتي %s." % p(price_his)
 
 
 def against_position(rung_dir, pos_side):

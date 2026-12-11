@@ -233,14 +233,16 @@ def test_every_alert_states_the_side_in_one_word():
     short_rung = dict(long_rung, sweep_side="high", direction="short", stop=3844.0, target=3795.4)
     assert text_ar.crt_alert(long_rung).splitlines()[0].startswith("CRT 4h: شرا")
     assert text_ar.crt_alert(short_rung).splitlines()[0].startswith("CRT 4h: بيع")
+    # a level report carries no side at all: the same level read twice gave him
+    # بيع then شرا inside twelve minutes
     swept_high = {"type": "sweep", "tf": "1h",
                   "level": {"label": "1d high", "price": 3836.9, "kind": "high"}}
     zone = text_ar.zone_alert({"low": 3836.9, "high": 3836.9, "events": [swept_high]}, 3837.0)
-    assert zone.splitlines()[0] == "الاتجاه: بيع", zone
+    assert "الاتجاه" not in zone and "سحبه ورجع جوه" in zone, zone
     swept_low = {"type": "sweep", "tf": "1h",
                  "level": {"label": "1d low", "price": 3800.0, "kind": "low"}}
     zone = text_ar.zone_alert({"low": 3800.0, "high": 3800.0, "events": [swept_low]}, 3799.0)
-    assert zone.splitlines()[0] == "الاتجاه: شرا", zone
+    assert "الاتجاه" not in zone, zone
 
 
 def test_morning_plan_states_the_side_up_front():
@@ -284,8 +286,9 @@ def test_a_one_price_zone_reports_the_level_with_no_stop():
     from goldbot import text_ar
     evs = [{"type": "near_level", "level": {"label": "1d high", "price": 3836.5, "kind": "high"}}]
     text = text_ar.zone_alert({"low": 3836.5, "high": 3836.5, "events": evs}, 3836.9)
-    assert "مستوى 3836.50" in text, text
+    assert "3836.50" in text and "قرب منه" in text, text
     assert "ستوب" not in text and "هدف" not in text and "دخول" not in text, text
+    assert "الاتجاه" not in text, text
 
 
 def test_a_crt_signal_names_its_stop_and_its_own_target_only():
@@ -313,10 +316,9 @@ def test_the_level_report_is_short_and_carries_no_trade():
             "level": {"label": "CRH", "price": 3801.0, "watch_tf": "1h", "kind": "high"}}]
     text = text_ar.zone_alert({"low": 3801.0, "high": 3801.0, "events": evs}, 3801.5)
     lines = text.splitlines()
-    assert len(lines) == 3, lines
-    assert lines[0] == "الاتجاه: شرا" and lines[1] == "مستوى 3801.00", lines
-    assert "هدف" not in text and "ستوب" not in text, text
-    assert "الأسباب" not in text and "منطقة شغل" not in text, text
+    assert len(lines) == 2, lines
+    assert lines[0] == "مستويات اتحركت:" and lines[1] == "- 3801.00 CRH: كسره", lines
+    assert "هدف" not in text and "ستوب" not in text and "الاتجاه" not in text, text
 
 
 def test_a_crt_cannot_be_produced_on_15m_or_5m():
@@ -1811,6 +1813,27 @@ def test_a_half_published_higher_bar_is_treated_as_still_forming():
     rung = data["rungs"][0]
     assert rung["candle2_ts"] == bars[1][0], rung
     assert rung["refused"] is None, rung
+
+
+def test_levels_speak_once_an_hour_and_never_twice_in_one_cycle():
+    import tempfile
+    from goldbot import text_ar
+    bot, store = _bot_with_position(tempfile.mkdtemp(), "long", 100.0, 90.0)
+    a = {"type": "near_level", "key": "near|a", "level": {"key": "a", "label": "L", "price": 10.0}}
+    b = {"type": "break", "key": "break|b", "level": {"key": "b", "label": "M", "price": 20.0}}
+    first = bot.level_report_fresh([a, b])
+    assert len(first) == 2, first                      # both go out, in one report
+    text = text_ar.level_report(first, 15.0)
+    assert text.count("\n") == 2, text                # one header, two lines, one message
+    assert "الاتجاه" not in text, text
+    assert bot.level_report_fresh([a, b]) == []        # nothing repeats inside the hour
+    # the state flipping is worth a line: approached, then broken
+    flipped = dict(a, type="break", key="break|a")
+    assert len(bot.level_report_fresh([flipped])) == 1
+    # and a dry preview never eats the real report
+    c = {"type": "near_level", "key": "near|c", "level": {"key": "c", "label": "N", "price": 30.0}}
+    assert bot.level_report_fresh([c], dry=True)
+    assert len(bot.level_report_fresh([c])) == 1
 
 
 if __name__ == "__main__":

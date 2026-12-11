@@ -726,15 +726,14 @@ class GoldBot:
             elif ev["type"] in ("near_stop", "near_target", "near_trail"):
                 short = text_ar.alert_text(ev["type"], ev["price"], snap["price_his"], "")
                 messages.append((ev["type"], short, short.split("\n")[0], None, short))
-        for cluster in clusters:
-            priority = "stop" if any(e["type"] in ("near_stop", "near_target", "near_trail")
-                                      for e in cluster["events"]) else "zone"
-            log_line = "منطقة %.1f - %.1f (%d أحداث)" % (cluster["low"], cluster["high"], len(cluster["events"]))
-            messages.append((priority, text_ar.zone_alert(cluster, snap["price_his"],
-                                                          snap["lvl"]["levels"], time.time()),
-                             log_line,
-                             cluster,
-                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"])))
+        # every level that moved this cycle goes out as one message, with no
+        # side on it, and each level speaks once an hour unless it flips state
+        level_evs = [e for e in events if e.get("type") in LEVEL_EVENT_TYPES]
+        fresh_levels = self.level_report_fresh(level_evs)
+        if fresh_levels:
+            text = text_ar.level_report(fresh_levels, snap["price_his"])
+            log_line = "مستويات: %d" % len(fresh_levels)
+            messages.append(("zone", text, log_line, {"events": fresh_levels}, text))
         # stops and targets first, then structural, then zones
         order = {"near_stop": 0, "near_target": 0, "near_trail": 0, "stop": 0, "crt": 1, "zone": 2}
         messages.sort(key=lambda item: order.get(item[0], 3))
@@ -858,6 +857,40 @@ class GoldBot:
                 continue
             keep.append(ev)
         return keep
+
+    LEVEL_EVENT_TYPES = ("break", "sweep", "near_level", "asia_touch")
+
+    def level_report_fresh(self, events, window=3600, dry=False):
+        """Which level events are worth a line: once an hour per level, or a flip.
+
+        He got بيع then شرا on the same price inside twelve minutes because the
+        level was read twice. A level speaks again only when the hour is up or
+        when what happened to it genuinely changed, approached then broken.
+        """
+        state = dict(self.store.get("level_state") or {})
+        now = time.time()
+        out = []
+        for ev in events:
+            key = (ev.get("level") or {}).get("key") or ev.get("key") or ""
+            kind = ev.get("type")
+            what = "break" if kind == "break" else ("sweep" if kind == "sweep" else "near")
+            prev = state.get(key) or {}
+            if prev.get("state") == what and (now - float(prev.get("ts") or 0)) < window:
+                continue
+            state[key] = {"state": what, "ts": now}
+            out.append(ev)
+        if not dry:
+            self.store.set("level_state", dict(list(state.items())[-80:]))
+        return out
+
+    def level_report_next(self, snap):
+        """The level report the next cycle would send, built and not sent."""
+        events = alerts_mod.detect(self.store, snap["bundle"], snap["lvl"], self.cfg,
+                                   snap["price_his"], snap.get("pos"),
+                                   offset=snap.get("offset") or 0.0)
+        evs = [e for e in events if e.get("type") in self.LEVEL_EVENT_TYPES]
+        fresh = self.level_report_fresh(evs, dry=True)
+        return text_ar.level_report(fresh, snap["price_his"]) if fresh else None
 
     def crt_events(self, snap):
         """A rung of the ladder that just closed candle two back inside its range."""
