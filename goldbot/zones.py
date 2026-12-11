@@ -29,6 +29,23 @@ def swings(bars, k=2):
     return highs, lows
 
 
+def swing_lows_after(bars, born_ts, entry, k=2, limit=3):
+    """Swing lows of this frame that formed after the zone and sit below the entry.
+
+    His rule, 12 Dec 00:38: a target has to come from the structure the zone
+    belongs to, not a low from a different leg years back. A monthly frame whose
+    last swing lows are from 2022 and 2023 then has no targets at all, which is
+    the honest answer, and the block prints اهدافك with no numbers.
+    """
+    index_of = {b[0]: n for n, b in enumerate(bars)}
+    at = index_of.get(born_ts)
+    if at is None:
+        return []
+    _, lows = swings(bars, k)
+    out = [bars[j][3] for j in lows if j > at and bars[j][3] < entry]
+    return sorted({round(float(x), 2) for x in out}, reverse=True)[:limit]
+
+
 def find_liquidity_sweeps(bars, k=2, lookback=60):
     """Where liquidity was taken on this frame: a wick through the prior swing that closed back.
 

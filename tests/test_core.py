@@ -2001,6 +2001,7 @@ def test_the_zone_alerts_are_built_from_live_bars_in_his_words():
     class Z:
         ZONE_FRAMES = bot_mod.GoldBot.ZONE_FRAMES
         ZONE_TFS = bot_mod.GoldBot.ZONE_TFS
+        NO_REJECTION_TFS = bot_mod.GoldBot.NO_REJECTION_TFS
         zone_alert_messages = bot_mod.GoldBot.zone_alert_messages
 
     step = 14400                       # 4h bars: OB and FVG speak on the big frames
@@ -2031,7 +2032,8 @@ def test_no_class_attribute_is_read_without_self_inside_a_method():
     from goldbot import bot as bot_mod
 
     src = inspect.getsource(bot_mod)
-    for name in ("LEVEL_EVENT_TYPES", "VIEWER_USERNAMES", "ZONE_TFS", "SCALE_TAG"):
+    for name in ("LEVEL_EVENT_TYPES", "VIEWER_USERNAMES", "ZONE_TFS", "SCALE_TAG",
+                 "NO_REJECTION_TFS"):
         for m in re.finditer(r"(?<![\w.])%s\b" % name, src):
             if src[m.end():m.end() + 3].startswith(" ="):      # the definition itself
                 continue
@@ -2188,3 +2190,25 @@ def test_a_daily_bar_is_judged_on_its_own_session_not_its_stamp():
     # the stamped day disagrees, a session opening three hours earlier does not
     assert [b[0] for b in bundle["1d"]] == [0, day, 2 * day], bundle["1d"]
     assert not lines, lines
+
+
+def test_a_rejection_target_comes_from_the_structure_after_the_zone():
+    """His rule, 12 Dec 00:38: no target from a different leg, none from the stamp of years back."""
+    from goldbot import zones as z
+
+    step = 86400
+    # a 2023 low, then the zone, then two lows that belong to this leg
+    bars = [(0, 1900, 1910, 1808, 1905, 0),
+            (step, 1905, 1912, 1810, 1908, 0),
+            (2 * step, 1908, 3800, 3700, 3750, 0),      # the zone lives here
+            (3 * step, 3750, 3760, 3600, 3620, 0),
+            (4 * step, 3620, 3640, 3550, 3630, 0),
+            (5 * step, 3630, 3700, 3625, 3690, 0),
+            (6 * step, 3690, 3700, 3580, 3590, 0),
+            (7 * step, 3590, 3600, 3575, 3595, 0)]
+    # only the lows formed after the zone count; the 2023 low is left out
+    tgts = z.swing_lows_after(bars, 2 * step, 3600)
+    assert all(t > 3000 for t in tgts), tgts
+    assert tgts == sorted(tgts, reverse=True), tgts
+    # a zone with no swing low after it prints no numbers at all
+    assert z.swing_lows_after(bars, 6 * step, 3590) == []

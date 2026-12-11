@@ -927,6 +927,9 @@ class GoldBot:
                    "ob": ("1M", "1w", "1d", "4h"),
                    "rb": ("1h", "4h")}
     ZONE_TFS = ("1M", "1w", "1d", "4h", "1h")
+    # his call, 12 Dec 00:38: the monthly frame produces no rejection alert and
+    # no target list. Its job is bias. Approach lines still name its zones.
+    NO_REJECTION_TFS = ("1M",)
 
     def zone_alert_messages(self, snap):
         """His two zone alerts, 11 Dec: the approach line and the rejection block.
@@ -997,11 +1000,14 @@ class GoldBot:
                                     text_ar.zone_side(top, bot, price)),
                                 "zone near %s %s %s" % (kind, tf, text_ar.p(first)),
                                 "zappro|%s|%s|%d" % (kind, tf, int(born)), tf, first))
+                if tf in self.NO_REJECTION_TFS:
+                    # the monthly frame is bias, not targets: a rejection there
+                    # listed 2022 and 2023 lows as اهدافك on 12 Dec
+                    continue
                 if not (bar[2] >= bot and bar[3] <= top):
                     continue
                 if bar[4] < bot:
-                    lows = [series[j][3] for j in zones_mod.swings(series, 2)[1]]
-                    tgts = sorted({round(x, 2) for x in lows if x < bar[4]}, reverse=True)[:3]
+                    tgts = zones_mod.swing_lows_after(series, born, bar[4])
                 else:
                     # his rule names the swing lows as the targets, so a
                     # rejection that sends price up has no target he approved:
