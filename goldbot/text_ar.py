@@ -199,6 +199,31 @@ def setup_spent(setup, price_his):
     return float(price_his) >= float(target)
 
 
+def live_clause(rung):
+    """One short clause for a candle two that is still open.
+
+    Same numbers the bot judges on, so he can see the side it has taken and
+    where its body is without waiting for the close.
+    """
+    htf = rung.get("htf")
+    if rung.get("swept_both"):
+        return "%s سحبت القمة والقاع مع بعض، يعني مش CRT" % htf
+    body = "وجسمها جوه" if rung.get("body_inside") else "وجسمها لسه برّه"
+    if rung.get("sweep_side") == "high":
+        return "%s سحبت القمة فوق %s (أعلى %s) %s" % (
+            htf, p(rung.get("crh")), p(rung.get("high")), body)
+    return "%s سحبت القاع تحت %s (أوطى %s) %s" % (
+        htf, p(rung.get("crl")), p(rung.get("low")), body)
+
+
+def live_line(verdict):
+    """The one line for an open candle two, or None when there is none."""
+    lives = (verdict or {}).get("live") or []
+    if not lives:
+        return None
+    return "الكاندل التانية لسه مفتوحة: " + "، و".join(live_clause(r) for r in lives) + "."
+
+
 def verdict_direction(verdict, crt_data=None, price_his=None):
     """The day's side in one word, taken from the verdict the model already made."""
     if not verdict:
@@ -218,6 +243,19 @@ def verdict_direction(verdict, crt_data=None, price_his=None):
     if state == "wait":
         if verdict.get("reason") == "in_trade":
             return None, "عندك صفقة مفتوحة"
+        lives = [r for r in (verdict.get("live") or []) if not r.get("swept_both")]
+        sides = []
+        for live in lives:
+            side = "short" if live.get("sweep_side") == "high" else "long"
+            if side not in sides:
+                sides.append(side)
+        if len(sides) == 1:
+            live = lives[0]
+            high = live.get("sweep_side") == "high"
+            return sides[0], "لو الكاندل التانية قفلت جوه بعد سحب %s %s" % (
+                "القمة" if high else "القاع", p(live.get("crh") if high else live.get("crl")))
+        if len(sides) > 1:
+            return None, "كل إطار ليه CRT لوحده، وفي إطارين سحبوا ضهرين مختلفين"
         rung = verdict.get("rung") or {}
         if rung.get("sweep_side") == "high":
             return "short", "لو الكاندل التانية قفلت جوه بعد سحب القمة"
@@ -586,11 +624,19 @@ def verdict_block(verdict, crt_data, asia):
         if verdict.get("reason") == "in_trade":
             rows.append("الحكم: عندك صفقة مفتوحة، مفيش دخول جديد غير لما تقفلها.")
         else:
+            line = live_line(verdict)
             rung = verdict.get("rung") or {}
-            rows.append("الحكم: استنى. الكاندل التانية على %s لسه مفتوحة، سحبت %s %s ولسه مقفلتش جوه." % (
-                rung.get("htf"), "فوق" if rung.get("sweep_side") == "high" else "تحت",
-                p(rung.get("crh") if rung.get("sweep_side") == "high" else rung.get("crl"))))
-            rows.append("مفيش دخول قبل ما تقفل جوه الرينج بجسمها كله.")
+            if line:
+                rows.append("الحكم: استنى. " + line)
+                if any((r or {}).get("swept_both") for r in verdict.get("live") or []):
+                    rows.append("الكاندل اللي سحبت الضهرين مش CRT، فمفيش سيت أب عليها.")
+                else:
+                    rows.append("مفيش دخول قبل ما تقفل جوه الرينج بجسمها كله.")
+            else:
+                rows.append("الحكم: استنى. الكاندل التانية على %s لسه مفتوحة، سحبت %s %s ولسه مقفلتش جوه." % (
+                    rung.get("htf"), "فوق" if rung.get("sweep_side") == "high" else "تحت",
+                    p(rung.get("crh") if rung.get("sweep_side") == "high" else rung.get("crl"))))
+                rows.append("مفيش دخول قبل ما تقفل جوه الرينج بجسمها كله.")
     else:
         reason = verdict.get("reason")
         if reason == "blackout":

@@ -156,9 +156,12 @@ def plaintext(bot, store):
                                  asia=snap["asia"], verdict=snap["verdict"])
         verdict = snap.get("verdict") or {}
         bundle = snap.get("bundle") or {}
+        side, why = text_ar.verdict_direction(verdict, snap.get("crt"), snap["price_his"])
         return {"ok": True, "price": round(snap["price_his"], 2),
                 "verdict": verdict.get("state"),
                 "reason": verdict.get("reason"),
+                "dir": side, "why": why,
+                "open_candle": text_ar.live_line(verdict),
                 "setups": [{"htf": r.get("htf"), "direction": r.get("direction"),
                             "stop": r.get("stop"), "target": r.get("target")}
                            for r in (verdict.get("setups") or [])],

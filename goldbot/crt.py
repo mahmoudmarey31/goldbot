@@ -9,13 +9,58 @@ His model, as he states it:
            open. Stop at CRH or CRL. Target the opposite edge.
 Levels always come from the last CLOSED candle of the higher frame.
 """
-from .feed import closed_bars
+from .feed import closed_bars, TF_SECONDS
 
 LADDER = [("1w", "4h"), ("1d", "1h"), ("4h", "15m"), ("1h", "5m")]
 
 # The CRT only runs on these frames (his rule, 10 Dec). 15m and 5m are entry
 # frames inside a higher-frame CRT, never a CRT frame of their own.
 CRT_FRAMES = ("1w", "1d", "4h", "1h")
+
+
+def _forming_bar(last_closed_ts, ltf_raw, htf_secs):
+    """The higher-frame candle that is still open, folded from the entry frame.
+
+    The cached higher-frame bars stop at the last closed bar, so the only way to
+    say what candle two is doing right now is to fold the entry-frame bars that
+    came after it. No extra credits: that frame is already fetched.
+    """
+    if not last_closed_ts or not ltf_raw or not htf_secs:
+        return None
+    start = last_closed_ts + htf_secs
+    rows = [b for b in ltf_raw if start <= b[0] < start + htf_secs]
+    if not rows:
+        return None
+    return (rows[0][0], rows[0][1], max(b[2] for b in rows), min(b[3] for b in rows),
+            rows[-1][4], 0.0)
+
+
+def _live_state(htf_bars, forming):
+    """Candle two while it is still open: the same tests on the partial bar.
+
+    His rule judges candle two on its close, so this never becomes a setup and
+    never alerts. It is what the bot says while the candle is open: which side
+    the wick has taken so far, and that both sides already gone is not a CRT.
+    """
+    if not htf_bars or not forming:
+        return None
+    candle1 = htf_bars[-1]
+    crh, crl = candle1[2], candle1[3]
+    if crh <= crl:
+        return None
+    swept_high = forming[2] > crh
+    swept_low = forming[3] < crl
+    return {
+        "crh": crh, "crl": crl,
+        "candle1_ts": candle1[0], "candle2_ts": forming[0],
+        "high": forming[2], "low": forming[3], "close": forming[4],
+        "opened_inside": crl <= forming[1] <= crh,
+        "body_inside": crl < forming[4] < crh,
+        "swept_high": swept_high, "swept_low": swept_low,
+        "swept_both": swept_high and swept_low,
+        "sweep_side": "high" if swept_high else ("low" if swept_low else None),
+        "forming": True,
+    }
 
 
 def _rung_state(htf_bars, ltf_bars, forming=None):
@@ -120,6 +165,11 @@ def shift_rung(rung, offset):
     for key in ("top", "bot"):
         if rung.get("fvg") and rung["fvg"].get(key) is not None:
             rung["fvg"][key] = float(rung["fvg"][key]) + offset
+    live = rung.get("live")
+    if live:
+        for key in ("crh", "crl", "high", "low", "close"):
+            if live.get(key) is not None:
+                live[key] = float(live[key]) + offset
     return rung
 
 
@@ -143,6 +193,12 @@ def analyse(bundle):
             continue
         state["htf"] = htf
         state["ltf"] = ltf
+        raw_ltf = bundle.get(ltf) or []
+        live = _live_state(htf_bars,
+                           _forming_bar(htf_bars[-1][0] if htf_bars else None,
+                                        raw_ltf, TF_SECONDS.get(htf)))
+        if live:
+            state["live"] = live
         out["rungs"].append(state)
     return out
 
@@ -195,7 +251,10 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
     if alive:
         return {"state": "aligned", "reason": "crt", "setups": alive}
     pending = [r for r in crt.get("rungs", []) if r["sweep_side"] and not r["complete"]]
-    if pending:
-        r = pending[0]
-        return {"state": "wait", "reason": "candle_two_open", "rung": r}
+    # candle two that is still open, on every frame that has one: this is the
+    # candle he is watching while the bot waits for the close.
+    live = [r for r in crt.get("rungs", []) if (r.get("live") or {}).get("sweep_side")]
+    if pending or live:
+        return {"state": "wait", "reason": "candle_two_open",
+                "rung": pending[0] if pending else None, "live": live}
     return {"state": "stay_out", "reason": "nothing"}

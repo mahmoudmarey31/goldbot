@@ -1828,6 +1828,56 @@ def test_a_higher_frame_is_reread_once_after_its_revision_window():
     assert feed._settling("5m", rows, after, store) is False
 
 
+def test_an_open_candle_two_reports_the_side_it_has_taken_so_far():
+    from goldbot import crt, text_ar
+
+    # candle one closed 3672.21 / 3661.89; candle two is still open
+    c1 = (1796943600, 3663.90, 3672.21, 3661.89, 3662.22, 0.0)
+    bars1 = [(1796936400, 3670.0, 3688.45, 3663.43, 3663.62, 0.0), c1]
+    up = (1796947200, 3662.22, 3674.76, 3662.10, 3664.80, 0.0)      # swept the top only
+    both = (1796947200, 3662.22, 3674.76, 3660.50, 3664.80, 0.0)    # both sides gone
+    only_high = crt._live_state(bars1, up)
+    assert only_high["swept_high"] and not only_high["swept_low"], only_high
+    assert only_high["sweep_side"] == "high" and only_high["body_inside"]
+    assert crt._live_state(bars1, both)["swept_both"] is True
+
+    # the wait line names the frame, the level and the running extreme
+    verdict = {"state": "wait", "reason": "candle_two_open",
+               "live": [dict(only_high, htf="1h")]}
+    line = text_ar.live_line(verdict)
+    assert "1h" in line and "3672.21" in line and "3674.76" in line, line
+    assert text_ar.verdict_direction(verdict, None, 3664.8)[0] == "short"
+    # both sides gone: it cannot be a CRT, and it is not a side
+    both_verdict = {"state": "wait", "reason": "candle_two_open",
+                    "live": [dict(crt._live_state(bars1, both), htf="1h")]}
+    assert "مش CRT" in text_ar.live_line(both_verdict)
+    assert text_ar.verdict_direction(both_verdict, None, 3664.8)[0] is None
+
+
+def test_the_open_candle_is_folded_from_the_entry_frame():
+    from goldbot import crt
+    hour = 3600
+    last = 1796947200
+    ltf = [(last + 0, 1, 2, 0, 1, 0),                 # belongs to the closed bar
+           (last + hour, 10.0, 12.0, 9.0, 11.0, 0),
+           (last + hour + 300, 11.0, 15.0, 8.0, 14.0, 0)]
+    bar = crt._forming_bar(last, ltf, hour)
+    assert bar == (last + hour, 10.0, 15.0, 8.0, 14.0, 0.0), bar
+    assert crt._forming_bar(last, ltf[:1], hour) is None
+
+
+def test_the_open_candle_moves_onto_his_scale_with_the_rest_of_the_rung():
+    from goldbot import crt
+    rung = {"crh": 3672.21, "crl": 3661.89,
+            "live": {"crh": 3672.21, "crl": 3661.89, "high": 3674.76,
+                     "low": 3662.10, "close": 3664.80}}
+    moved = crt.shift_rung(rung, -1.315)
+    assert round(moved["live"]["crh"], 3) == 3670.895
+    assert round(moved["live"]["high"], 3) == 3673.445
+    assert round(moved["live"]["low"], 3) == 3660.785
+
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
