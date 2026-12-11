@@ -64,6 +64,9 @@ def health(bot, store, sync):
         "state_backend": type(sync.blob).__name__ if sync else None,
         "telegram_offset": store.get("tg_offset"),
         "alerts": "muted" if bot.cfg["muted"] else "on",
+        # whether anything at all can leave the process: the switch that keeps a
+        # deploy silent while its output is reviewed
+        "pushes": "off" if bot.cfg.get("pushes_off") else "on",
     }
 
 

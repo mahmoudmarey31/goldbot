@@ -71,8 +71,9 @@ def build_levels(bundle, cfg, price, asia=None, zones=None):
         levels.append(_lv("asia_hi", "قمة رينج آسيا", asia["high"], "high", 3, "1h", tag="asia"))
         levels.append(_lv("asia_lo", "قاع رينج آسيا", asia["low"], "low", 3, "1h", tag="asia"))
 
-    # fair value gaps on the two lower timeframes
-    for tf in ("1h", "15m"):
+    # fair value gaps on 1h only: the eye is 1h and above, and a 15m gap was
+    # the entry zone that went with the entry output (11 Dec)
+    for tf in ("1h",):
         for gap in find_fvgs(bundle.get(tf) or []):
             up = gap["kind"] == "fvg_up"
             mid = (gap["top"] + gap["bot"]) / 2.0
