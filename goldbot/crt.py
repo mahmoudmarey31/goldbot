@@ -40,6 +40,15 @@ def close_inside(close, crl, crh, slack=CRT_CLOSE_SLACK):
 # agree to the tick, so a point is already generous.
 BAR_CHAIN_TOL = 1.0
 
+# A provider publishes a higher-frame bar a few minutes after its boundary. On
+# 11 Dec the 4h frame still read its 14:00 bar as closed at 18:05 with a close
+# of 3720.29, the price at 14:00, while every lower frame already had 18:00 and
+# 3692.73. Comparing inside this window would refuse a frame at every close, so
+# a bar younger than this is left alone rather than called wrong. The revision
+# check is unaffected: it catches a bar that changes after the bot used it,
+# which is always older than this.
+BAR_PUBLISH_GRACE = 600
+
 
 def bar_ohlc(bar):
     """The four numbers of a bar, as a plain tuple for comparing later."""
@@ -73,7 +82,8 @@ def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
     return None
 
 
-def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL):
+def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL,
+              now=None, grace=BAR_PUBLISH_GRACE):
     """Why the last closed higher-frame bar cannot be trusted, or None.
 
     Cross-frame only: a series can chain perfectly to itself and still be wrong.
@@ -90,6 +100,8 @@ def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL):
     if not htf_bars or not ltf_bars or not htf_secs or not ltf_secs:
         return None
     bar = htf_bars[-1]
+    if now is not None and grace and float(now) - (float(bar[0]) + float(htf_secs)) < float(grace):
+        return None                      # too young to compare: it may still be filling
     steps = int(ltf_secs) or 1
     offsets = [0]
     for k in (1, 2, 3, 4, 6, 8):
@@ -332,7 +344,8 @@ def analyse(bundle):
         state["ltf"] = ltf
         # a bar the entry frame contradicts is refused before anything is read
         # off it: no level, no stop, no target, no live line, and it is logged
-        fault = bar_fault(htf_bars, ltf_bars, TF_SECONDS.get(htf), TF_SECONDS.get(ltf))
+        fault = bar_fault(htf_bars, ltf_bars, TF_SECONDS.get(htf), TF_SECONDS.get(ltf),
+                          now=bundle.get("_now"))
         if fault:
             state["refused"] = fault
             state["complete"] = False

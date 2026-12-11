@@ -1657,9 +1657,10 @@ def test_a_refused_bar_never_becomes_a_setup():
     clean5 = [(now - step + i * 300, 3790.0 if i == 0 else 3795.0,
                3806.0 if i == 3 else 3796.0, 3788.0 if i == 7 else 3789.0, 3795.0)
               for i in range(12)]
-    assert crt.analyse({"1h": [c1, c2], "5m": clean5, "_now": now})["rungs"][0]["complete"] is True
+    later = now + 1200                      # past the publish grace window
+    assert crt.analyse({"1h": [c1, c2], "5m": clean5, "_now": later})["rungs"][0]["complete"] is True
     lying = [(b[0], b[1], b[2], b[3], 3810.0) for b in clean5]   # the 5m says 3810, not 3795
-    data = crt.analyse({"1h": [c1, c2], "5m": lying, "_now": now})
+    data = crt.analyse({"1h": [c1, c2], "5m": lying, "_now": later})
     rung = data["rungs"][0]
     assert rung["refused"] and rung["refused"]["reason"] == "close_mismatch", rung
     assert rung["complete"] is False, rung
@@ -1762,6 +1763,21 @@ def test_a_rung_whose_target_has_passed_is_finished_not_live():
     assert rows3[0].startswith("الاتجاه:") and rows3[1].startswith("منتهي: CRT 4h بيع"), rows3
     v4 = crt.verdict({"rungs": [held]}, None, 3830.0, False)
     assert v4["reason"] == "stop_not_confirmed" and v4.get("spent") == [], v4
+
+
+def test_a_bar_that_just_closed_is_not_compared_until_the_feed_finishes_it():
+    from goldbot import crt
+    step, lstep = 14400, 900
+    start = 1796000000
+    # the provider has published the bar with only its open in it
+    stale = (start, 3790.0, 3790.0, 3790.0, 3790.0)
+    fresh = [(start + i * lstep, 3790.0 if i == 0 else 3795.0, 3796.0, 3789.0, 3795.0)
+             for i in range(16)]
+    # five minutes after the boundary: left alone, the frame is not refused
+    assert crt.bar_fault([stale], fresh, step, lstep, now=start + step + 300) is None
+    # twenty minutes after it: the same disagreement is a real fault
+    assert crt.bar_fault([stale], fresh, step, lstep,
+                         now=start + step + 1200)["reason"] == "close_mismatch"
 
 
 if __name__ == "__main__":
