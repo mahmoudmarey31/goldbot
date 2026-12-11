@@ -29,29 +29,76 @@ def swings(bars, k=2):
     return highs, lows
 
 
-def find_rejection_blocks(bars, tf, lookback=40):
-    """Rejection blocks: the candle that swept the prior candle's extreme and closed back inside it.
+def find_order_blocks(bars, tf, k=2, lookahead=12):
+    """Order blocks, his course definition (11 Dec 23:39).
 
-    RB is his third zone type (11 Dec 21:10). One line: the rejection candle
-    itself, the one whose wick took the previous candle's high or low and whose
-    body closed back inside that previous candle's range; the wick edge it swept
-    is the block, and the block dies when a later close trades through the
-    candle's other side.
+    The last candle against the move before the reversal: the last bullish
+    candle before a bearish move is a bearish order block, the last bearish
+    candle before a bullish move is a bullish one. The zone is that candle's
+    body, not its wick, and it wants displacement behind it: the move that
+    follows has to break the last swing, which is the structure break below.
+    """
+    if len(bars) < 2 * k + 2:
+        return []
+    highs, lows = swings(bars, k)
+    out = []
+    for i in range(k, len(bars) - 1):
+        candle = bars[i]
+        body_top, body_bot = max(candle[1], candle[4]), min(candle[1], candle[4])
+        if body_top <= body_bot:
+            continue                      # a doji has no body to hold a zone
+        leg = bars[i + 1:i + 1 + lookahead]
+        if not leg:
+            continue
+        if candle[4] > candle[1]:
+            prior = [h for h in highs if h < i]
+            if prior:
+                swing_low = min(b[3] for b in bars[prior[-1]:i + 1])
+                if any(b[4] < swing_low for b in leg) \
+                        and not any(b[4] > body_top for b in bars[i + 1:]):
+                    out.append({"kind": "bearish", "tf": tf, "top": body_top,
+                                "bottom": body_bot, "edge": body_top, "break_kind": "high",
+                                "born": candle[0]})
+        else:
+            prior = [l for l in lows if l < i]
+            if prior:
+                swing_high = max(b[2] for b in bars[prior[-1]:i + 1])
+                if any(b[4] > swing_high for b in leg) \
+                        and not any(b[4] < body_bot for b in bars[i + 1:]):
+                    out.append({"kind": "bullish", "tf": tf, "top": body_top,
+                                "bottom": body_bot, "edge": body_bot, "break_kind": "low",
+                                "born": candle[0]})
+    return out
+
+
+def find_rejection_blocks(bars, tf, k=3, wick_share=0.5, lookback=60):
+    """Rejection blocks, his course definition (11 Dec 23:39).
+
+    The big wick that got rejected from a level, not a positional candle: the
+    zone runs from the wick tip down to the candle's body on the bearish side,
+    and from the body down to the wick tip on the bullish side. Its 50 percent
+    is the price it reacts from most. The wick has to be at least half the
+    candle's range (my number) and has to have taken out the prior swing.
     """
     out = []
-    start = max(1, len(bars) - lookback)
+    start = max(k, len(bars) - lookback)
     for i in range(start, len(bars) - 1):
-        bar, prev = bars[i], bars[i - 1]
-        if bar[2] > prev[2] and bar[4] < prev[2]:
-            edge = bar[2]
-            if not any(b[4] > edge for b in bars[i + 1:]):
-                out.append({"kind": "rb_high", "tf": tf, "edge": edge, "top": edge,
-                            "bottom": prev[2], "born": bar[0]})
-        elif bar[3] < prev[3] and bar[4] > prev[3]:
-            edge = bar[3]
-            if not any(b[4] < edge for b in bars[i + 1:]):
-                out.append({"kind": "rb_low", "tf": tf, "edge": edge, "top": prev[3],
-                            "bottom": edge, "born": bar[0]})
+        o, h, l, c = bars[i][1], bars[i][2], bars[i][3], bars[i][4]
+        rng = h - l
+        if rng <= 0:
+            continue
+        body_top, body_bot = max(o, c), min(o, c)
+        up_wick, dn_wick = h - body_top, body_bot - l
+        prev_high = max(b[2] for b in bars[i - k:i])
+        prev_low = min(b[3] for b in bars[i - k:i])
+        if up_wick >= wick_share * rng and h > prev_high:
+            if not any(b[4] > h for b in bars[i + 1:]):
+                out.append({"kind": "rb_high", "tf": tf, "edge": h, "top": h,
+                            "bottom": body_top, "born": bars[i][0]})
+        elif dn_wick >= wick_share * rng and l < prev_low:
+            if not any(b[4] < l for b in bars[i + 1:]):
+                out.append({"kind": "rb_low", "tf": tf, "edge": l, "top": body_bot,
+                            "bottom": l, "born": bars[i][0]})
     return out
 
 

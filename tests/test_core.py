@@ -1947,19 +1947,39 @@ def test_a_monthly_bar_is_closed_by_the_calendar_not_a_fixed_step():
                              "_now": mid_dec}, "1M") == [(nov, 1, 2, 0.5, 1.5, 0)]
 
 
-def test_a_rejection_block_is_the_candle_that_swept_and_closed_back_inside():
-    """His third zone type, 11 Dec 21:10: the rejection candle itself."""
+def test_a_rejection_block_is_the_wick_span_his_course_describes():
+    """RB is the big rejected wick, from the wick tip to the body (11 Dec 23:39)."""
     from goldbot import zones
 
-    bars = [(0, 3700, 3705, 3695, 3701, 0),
-            (3600, 3701, 3710, 3700, 3704, 0),     # swept 3705 and closed back under it
-            (7200, 3704, 3706, 3700, 3702, 0),
-            (10800, 3702, 3712, 3701, 3709, 0)]    # swept 3706 and closed above it
+    bars = [(0, 3700, 3702, 3698, 3701, 0),
+            (3600, 3701, 3703, 3699, 3702, 0),
+            (7200, 3702, 3704, 3700, 3703, 0),
+            (10800, 3703, 3712, 3702, 3704, 0),
+            (14400, 3704, 3706, 3701, 3702, 0)]
     out = zones.find_rejection_blocks(bars, "1h")
-    kinds = [z["kind"] for z in out]
-    assert "rb_high" in kinds, out
-    top = [z for z in out if z["kind"] == "rb_high"][0]
-    assert top["edge"] == 3710, top        # the wick it swept is the block
+    assert [z["kind"] for z in out] == ["rb_high"], out
+    assert out[0]["top"] == 3712 and out[0]["bottom"] == 3704, out
+    flat = [(0, 3700, 3702, 3698, 3701, 0), (3600, 3701, 3703, 3699, 3702, 0),
+            (7200, 3702, 3704, 3700, 3703, 0), (10800, 3703, 3705, 3702, 3704, 0),
+            (14400, 3704, 3706, 3701, 3702, 0)]
+    assert zones.find_rejection_blocks(flat, "1h") == []
+
+
+def test_an_order_block_is_the_body_of_the_last_candle_against_the_move():
+    """His course: the zone is that candle's body, with displacement behind it."""
+    from goldbot import zones
+
+    bars = [(0, 3695, 3700, 3692, 3698, 0),
+            (3600, 3698, 3702, 3695, 3700, 0),
+            (7200, 3700, 3712, 3698, 3706, 0),
+            (10800, 3706, 3710, 3702, 3709, 0),
+            (14400, 3709, 3710, 3690, 3691, 0),
+            (18000, 3691, 3693, 3685, 3686, 0)]
+    out = zones.find_order_blocks(bars, "1h")
+    bearish = [z for z in out if z["kind"] == "bearish"]
+    assert bearish, out
+    z = bearish[0]
+    assert (z["bottom"], z["top"]) == (3706, 3709), z
 
 
 def test_the_rejection_alert_is_his_three_part_shape():

@@ -959,7 +959,7 @@ class GoldBot:
                     found.append(("fvg", g["bot"] if g["kind"] == "fvg_up" else g["top"],
                                   g["bot"], g["top"], g["born"]))
             if "ob" in kinds:
-                for z in zones_mod.find_zones(series, tf):
+                for z in zones_mod.find_order_blocks(series, tf):
                     found.append(("ob", z["edge"], z["bottom"], z["top"], z["born"]))
             if "rb" in kinds:
                 for r in zones_mod.find_rejection_blocks(series, tf):
