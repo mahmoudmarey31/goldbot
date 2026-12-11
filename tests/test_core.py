@@ -1901,3 +1901,14 @@ def test_a_level_is_near_by_its_own_frame_not_by_one_fixed_number():
     events = alerts.detect(Store(), bundle, lvl, cfg, 3700.0, None)
     near = [e["level"]["key"] for e in events if e["type"] == "near_level"]
     assert near == ["four"], near          # 13 points: inside 0.25 of a 60-point 4h bar, outside 0.25 of a 20-point 1h bar
+
+
+def test_the_level_path_can_be_held_off_on_its_own():
+    """His hold, 11 Dec 20:39: no level report until he dictates the text."""
+    from goldbot import bot as bot_mod
+
+    class B:
+        cfg = {"send_level_reports": False}
+        level_report_next = bot_mod.GoldBot.level_report_next
+
+    assert "موقوف" in B().level_report_next({})

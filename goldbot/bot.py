@@ -729,7 +729,12 @@ class GoldBot:
         # every level that moved this cycle goes out as one message, with no
         # side on it, and each level speaks once an hour unless it flips state
         level_evs = [e for e in events if e.get("type") in LEVEL_EVENT_TYPES]
-        fresh_levels = self.level_report_fresh(level_evs)
+        if self.cfg.get("send_level_reports", True):
+            fresh_levels = self.level_report_fresh(level_evs)
+        else:
+            # held: he is dictating the text of a level report himself, so the
+            # path is shut and nothing is marked as spoken while it is shut
+            fresh_levels = []
         if fresh_levels:
             text = text_ar.level_report(fresh_levels, snap["price_his"])
             log_line = "مستويات: %d" % len(fresh_levels)
@@ -885,6 +890,8 @@ class GoldBot:
 
     def level_report_next(self, snap):
         """The level report the next cycle would send, built and not sent."""
+        if not self.cfg.get("send_level_reports", True):
+            return "موقوف: مستوى التقرير مقفول لحد ما يجي النص منه"
         events = alerts_mod.detect(self.store, snap["bundle"], snap["lvl"], self.cfg,
                                    snap["price_his"], snap.get("pos"),
                                    offset=snap.get("offset") or 0.0)

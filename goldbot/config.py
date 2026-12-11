@@ -61,6 +61,10 @@ DEFAULTS = {
     "send_morning_plan": True,
     "send_eod": True,
     "send_events": True,
+    # the level report path, on its own switch: he is dictating the exact text of
+    # a level report himself (11 Dec 20:39), so it is held off without touching
+    # the plan, the EOD or a CRT alert
+    "send_level_reports": True,
 }
 
 
