@@ -1845,3 +1845,52 @@ if __name__ == "__main__":
                             "symbol": "XAUUSD"})
             fn()
             print("ok", name)
+
+
+def test_a_rung_whose_stop_was_hit_reads_finished_and_never_live():
+    """His 11 Dec reading: a stop already gone is a dead rung, not a live one.
+
+    It keeps one line with the price that killed it, next to the passed-target
+    ones, and never sits in the live block or in an alert.
+    """
+    from goldbot import crt, text_ar as t
+
+    rung = {"htf": "1h", "ltf": "5m", "sweep_side": "high", "direction": "short",
+            "complete": True, "crh": 3719.66, "crl": 3691.17, "stop": 3721.72,
+            "target": 3691.17, "candle2_high": 3720.72, "candle2_low": 3700.00}
+    live = crt.verdict({"rungs": [rung]}, None, 3721.26, False)
+    assert live["state"] == "aligned" and live["setups"], live
+    assert not live.get("stopped"), live
+    dead = crt.verdict({"rungs": [rung]}, None, 3722.57, False)
+    assert dead["state"] == "stay_out" and dead["reason"] == "setup_dead", dead
+    assert dead["stopped"] and not dead.get("setups") and not dead.get("held"), dead
+    assert not (dead.get("spent") or []), dead
+    line = t.stopped_line(rung, 3722.57)
+    assert "منتهي" in line and "3721.7" in line and "3722.5" in line, line
+    block = t.signal_block(dead, {"rungs": [rung]}, 3722.57, [])
+    assert any("منتهي" in row for row in block), block
+
+
+def test_a_level_is_near_by_its_own_frame_not_by_one_fixed_number():
+    """13 points off is far for a 1h level and near for a 4h one."""
+    from goldbot import alerts
+
+    now = 1_800_000_000
+    bundle = {"_now": now,
+              "1h": [(now - 7200, 3702, 3710, 3698, 3705, 1), (now - 3600, 3705, 3720, 3700, 3712, 1)],
+              "4h": [(now - 28800, 3700, 3712, 3688, 3705, 1), (now - 14400, 3705, 3740, 3680, 3712, 1)]}
+    hour = {"key": "hour", "label": "قمة آخر ساعة", "price": 3713.0, "kind": "high", "watch_tf": "1h"}
+    four = {"key": "four", "label": "قمة آخر ٤ ساعات", "price": 3713.0, "kind": "high", "watch_tf": "4h"}
+    cfg = {"sweep_min_points": 2.5, "break_buffer_points": 2.5, "approach_points": 8.0}
+    lvl = {"all": [hour, four], "levels": [hour, four]}
+
+    class Store:
+        def alert_seen(self, key, secs):
+            return False
+
+        def alert_mark(self, key):
+            return None
+
+    events = alerts.detect(Store(), bundle, lvl, cfg, 3700.0, None)
+    near = [e["level"]["key"] for e in events if e["type"] == "near_level"]
+    assert near == ["four"], near          # 13 points: inside 0.25 of a 60-point 4h bar, outside 0.25 of a 20-point 1h bar

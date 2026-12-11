@@ -1,6 +1,14 @@
 """Event detection: sweeps, breaks, and proximity to a registered trade."""
 import time
 
+# My reading, not his rule: how near a level has to be before it counts as
+# approached, taken as a fraction of that frame's own range. A point means
+# something different on a 1h bar and on a daily bar, so one fixed number cannot
+# judge both: 13 points away is nothing for a 4h level and a long way off for a
+# 1h one. approach_points stays the fallback for a frame with no closed bar yet.
+NEAR_FRACTION = 0.25
+NEAR_FLOOR = 2.0
+
 
 def _key(kind, lv_key, tf, bar_ts):
     return "%s|%s|%s|%d" % (kind, lv_key, tf, int(bar_ts))
@@ -46,10 +54,24 @@ def detect(store, bundle, lvl_data, cfg, price_his, pos, cooldown_seconds=6 * 36
                                "key": _key("break_dn", lv["key"], tf, last[0])})
 
     band = float(cfg["approach_points"])
+
+    def frame_range(tf):
+        series = closed_bars(bundle, tf)
+        if not series:
+            return None
+        bar = series[-1]
+        return abs(float(bar[2]) - float(bar[3]))
+
+    ranges = {}
     for lv in lvl_data["levels"]:
         if lv["kind"] == "fvg":
             continue
-        if abs(lv["price"] - price_his) <= band:
+        tf = lv.get("watch_tf") or "1h"
+        if tf not in ranges:
+            ranges[tf] = frame_range(tf)
+        rng = ranges[tf]
+        near = max(NEAR_FLOOR, NEAR_FRACTION * rng) if rng else band
+        if abs(lv["price"] - price_his) <= near:
             bucket = int(time.time() // (4 * 3600))
             events.append({"type": "near_level", "level": lv,
                            "key": "near|%s|%d" % (lv["key"], bucket)})

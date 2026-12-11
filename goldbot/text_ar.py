@@ -265,12 +265,16 @@ def signal_block(verdict, crt_data, price_his, levels):
             rows.extend(setup_rows(setup, price_his))
         for done in (verdict or {}).get("spent") or []:
             rows.append(spent_line(done, price_his))
+        for dead in (verdict or {}).get("stopped") or []:
+            rows.append(stopped_line(dead, price_his))
         return rows
     direction, note = verdict_direction(verdict, crt_data, price_his)
     rows = [dir_line(direction, note)]
     # a finished rung keeps its one line, under the side, never inside it
     for done in (verdict or {}).get("spent") or []:
         rows.append(spent_line(done, price_his))
+    for dead in (verdict or {}).get("stopped") or []:
+        rows.append(stopped_line(dead, price_his))
     return rows
 
 
@@ -280,7 +284,7 @@ def plan_text(cfg, tz, quote, price_his, levels, lvl_data, struct, pos, calib,
     dt = local_dt(now, tz)
     rows = ["خطة النهارده، %s %s" % (DAY_AR[dt.weekday()], dt.strftime("%d/%m"))]
     rows.extend(signal_block(verdict, crt_data, price_his, levels))
-    rows.append("السعر %s | شارتك %s | %s" % (p(quote["price"]), p(price_his), calib_line(calib, cfg)))
+    rows.append("شارتك %s (الفيد %s) | %s" % (p(price_his), p(quote["price"]), calib_line(calib, cfg)))
     rows.append("")
     rows.append("المستويات:")
     rows.extend(levels_block(levels))
@@ -531,6 +535,8 @@ def verdict_block(verdict, crt_data, asia):
         else:
             rows.append("الحكم: مفيش حاجة متطابقة النهارده. اقعد بره السوق.")
             rows.append("مفيش رينج اتسحب ورجع جوه على أي درجة من السلم. اليوم ده مش يومك.")
+    for dead in verdict.get("stopped") or []:
+        rows.append(stopped_line(dead, verdict.get("price_his")))
     if asia:
         line = "رينج آسيا: %s - %s" % (p(asia["low"]), p(asia["high"]))
         if asia.get("touched_high"):
@@ -590,6 +596,15 @@ def spent_line(rung, price_his=None):
                                              p(rung.get("target")))]
     if price_his is not None:
         rows[0] += " عدّاه السعر (وصل %s)" % p(price_his)
+    return rows[0]
+
+
+def stopped_line(rung, price_his=None):
+    """One line for a rung whose stop price has already been hit: dead, not live."""
+    rows = ["منتهي: CRT %s %s | الستوب %s اتضرب" % (rung.get("htf"), side_word(rung.get("direction")),
+                                                    p(rung.get("stop")))]
+    if price_his is not None:
+        rows[0] += " (وصل %s)" % p(price_his)
     return rows[0]
 
 
