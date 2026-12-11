@@ -570,7 +570,7 @@ def test_a_crt_alert_names_no_entry_at_all():
     assert "دخول" not in text and "فجوة" not in text and "افتتاح" not in text, text
     assert "المستوى 3804.63 (CRH)" in text and "سحب فوق لـ 3808.10" in text, text
     assert "ستوب 3804.63 (CRH)" in text and "هدف 3776.54" in text, text
-    assert "مكافأة 28.09 نقطة" in text, text
+    assert "مكافأة 21.46 نقطة" in text, text        # from the price, not the stop
     assert len(text.splitlines()) == 2, text
 
 
@@ -1733,6 +1733,25 @@ def test_an_open_candle_two_is_described_from_its_own_partial_bar():
     assert v["reason"] == "candle_two_open", v
     line = text_ar.live_line(v)
     assert line and "سحبت القمة" in line and "3804.00" in line, line
+
+
+def test_a_rung_whose_target_has_passed_is_finished_not_live():
+    from goldbot import crt, text_ar
+    short = {"htf": "4h", "ltf": "15m", "sweep_side": "high", "direction": "short",
+             "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3844.0, "target": 3795.4}
+    data = {"rungs": [short]}
+    v = crt.verdict(data, None, 3724.26, False)
+    assert v["reason"] == "target_reached", v
+    assert not (v.get("setups") or []), v              # never in the live block
+    rows = text_ar.signal_block(v, data, 3724.26, [])
+    assert len(rows) == 1 and rows[0].startswith("منتهي: CRT 4h بيع"), rows
+    assert "3795.40" in rows[0] and "3724.26" in rows[0], rows
+    # with the target still ahead it is live, and the reward runs from price
+    v2 = crt.verdict(data, None, 3800.0, False)
+    assert v2["state"] == "aligned" and v2["setups"], v2
+    live = text_ar.signal_block(v2, data, 3800.0, [])
+    assert "مكافأة 4.60 نقطة" in "\n".join(live), live
+    assert "منتهي" not in "\n".join(live), live
 
 
 if __name__ == "__main__":

@@ -68,12 +68,8 @@ def zone_direction(cluster, price_his):
 
 def setup_spent(setup, price_his):
     """True when the move this setup predicted already reached its target."""
-    target = (setup or {}).get("target")
-    if target is None or price_his is None:
-        return False
-    if setup.get("direction") == "short":
-        return float(price_his) <= float(target)
-    return float(price_his) >= float(target)
+    from .crt import target_passed
+    return target_passed(setup, price_his)
 
 
 def live_clause(rung):
@@ -117,6 +113,8 @@ def verdict_direction(verdict, crt_data=None, price_his=None):
         if sides:
             return None, "كل إطار ليه CRT لوحده، وفي إطارين عكس بعض"
         return None, "كل السيت أبات خلصت أهدافها"
+    if state == "wait" and verdict.get("reason") == "target_reached":
+        return None, "الهدف اتحقق خلاص، مفيش حاجة فاضلة على السيت أب ده"
     if state == "wait":
         if verdict.get("reason") == "in_trade":
             return None, "عندك صفقة مفتوحة"
@@ -252,9 +250,8 @@ def position_block(pos, price_his, cfg):
 def setup_rows(setup, price_his):
     """One frame's CRT as the same entry-free lines the alert uses."""
     if setup_spent(setup, price_his):
-        return [dir_line(None, "CRT %s خلص، هدفه %s اتحقق" % (
-            setup.get("htf"), p(setup.get("target"))))]
-    return rung_line(setup).split("\n")
+        return [spent_line(setup, price_his)]
+    return rung_line(setup, price_his).split("\n")
 
 
 def signal_block(verdict, crt_data, price_his, levels):
@@ -266,6 +263,12 @@ def signal_block(verdict, crt_data, price_his, levels):
             if rows:
                 rows.append("")
             rows.extend(setup_rows(setup, price_his))
+        for done in (verdict or {}).get("spent") or []:
+            rows.append(spent_line(done, price_his))
+        return rows
+    spent = (verdict or {}).get("spent") or []
+    if spent:
+        rows = [spent_line(r, price_his) for r in spent]
         return rows
     direction, note = verdict_direction(verdict, crt_data, price_his)
     return [dir_line(direction, note)]
@@ -487,11 +490,12 @@ def verdict_block(verdict, crt_data, asia):
                 "فوق" if setup.get("sweep_side") == "high" else "تحت",
                 p(setup.get("crh") if setup.get("sweep_side") == "high" else setup.get("crl"))))
             rows.append("الستوب %s، والهدف الضفة التانية %s." % (p(setup.get("stop")), p(setup.get("target"))))
-            if setup_spent(setup, verdict.get("price_his")):
-                rows.append("الهدف ده اتحقق خلاص، يعني الحركة اللي السيت أب ده كان بيتوقعها حصلت. "
-                            "مفيش دخول جديد على نفس السيت أب، استنى واحد جديد.")
     elif state == "wait":
-        if verdict.get("reason") == "in_trade":
+        if verdict.get("reason") == "target_reached":
+            for done in verdict.get("spent") or []:
+                rows.append(spent_line(done, verdict.get("price_his")))
+                rows.append("الهدف ده اتحقق خلاص، فالحركة اللي السيت أب ده كان بيتوقعها حصلت.")
+        elif verdict.get("reason") == "in_trade":
             rows.append("الحكم: عندك صفقة مفتوحة، مفيش دخول جديد غير لما تقفلها.")
         elif verdict.get("reason") == "bar_refused":
             for rung in verdict.get("refused") or []:
@@ -539,7 +543,7 @@ def verdict_block(verdict, crt_data, asia):
     return rows
 
 
-def rung_line(rung):
+def rung_line(rung, price_his=None):
     """One rung of the ladder, entry-free.
 
     The bot is an eye: it names no entry, so the only reward it can state
@@ -559,7 +563,9 @@ def rung_line(rung):
     extreme = rung.get("candle2_high") if high else rung.get("candle2_low")
     edge = "CRH" if high else "CRL"
     stop_edge = "CRL" if direction == "long" else "CRH"
-    reward = abs(float(rung["target"]) - float(rung["stop"]))
+    # the reward is what is left from where price is now, the number he can act
+    # on. Without a price the line states the structure and no reward at all.
+    reward = None if price_his is None else abs(float(rung["target"]) - float(price_his))
     tail = "" if stop_beyond_sweep(rung) else "، والستوب مش مؤكد (جوه السحب)"
     swept = "سحب %s" % ("فوق" if high else "تحت")
     if extreme is not None:
@@ -567,20 +573,31 @@ def rung_line(rung):
     head = " | ".join(x for x in ["CRT %s: %s" % (htf, side_word(direction)),
                                   ("المستوى %s (%s)" % (p(level), edge)) if level is not None else "",
                                   swept, "الجسم رجع جوه"] if x)
-    return "\n".join([
-        head,
-        "ستوب %s (%s)%s | هدف %s (الضفة التانية) | مكافأة %s نقطة" % (
-            p(rung["stop"]), stop_edge, tail, p(rung["target"]), p(reward))])
+    numbers = "ستوب %s (%s)%s | هدف %s (الضفة التانية)" % (
+        p(rung["stop"]), stop_edge, tail, p(rung["target"]))
+    if reward is not None:
+        numbers += " | مكافأة %s نقطة" % p(reward)
+    return "\n".join([head, numbers])
 
 
-def crt_lines(crt_data):
+def spent_line(rung, price_his=None):
+    """One line for a rung whose target price has already passed: finished, not live."""
+    direction = rung.get("direction")
+    rows = ["منتهي: CRT %s %s | الهدف %s" % (rung.get("htf"), side_word(direction),
+                                             p(rung.get("target")))]
+    if price_his is not None:
+        rows[0] += " عدّاه السعر (وصل %s)" % p(price_his)
+    return rows[0]
+
+
+def crt_lines(crt_data, price_his=None):
     """Every rung of the ladder, one entry-free block each. A refused frame is silent."""
     rows = []
     for rung in crt_data.get("rungs", []):
         if rung.get("refused"):
             continue
         if rung.get("complete"):
-            rows.append(rung_line(rung))
+            rows.append(rung_line(rung, price_his))
         elif rung.get("sweep_side"):
             rows.append("%s نازل %s: الكاندل التانية سحبت %s ولسه مفتوحة" % (
                 rung["htf"], rung["ltf"], "فوق" if rung["sweep_side"] == "high" else "تحت"))
@@ -589,7 +606,7 @@ def crt_lines(crt_data):
 
 def crt_alert(rung, levels=None, now_ts=None, price_his=None):
     """The alert for a rung that just closed: the rung line, nothing added."""
-    return rung_line(rung)
+    return rung_line(rung, price_his)
 
 
 def crt_alert_full(rung, levels=None):

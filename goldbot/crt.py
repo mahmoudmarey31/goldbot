@@ -268,6 +268,19 @@ def stop_intact_at(rung, price, level):
     return float(price) <= float(level)
 
 
+def target_passed(rung, price):
+    """True when price has already reached the target the rung names.
+
+    Such a rung is finished, not live: it must never sit in the live block as if
+    there were something left in it.
+    """
+    if not rung or rung.get("target") is None or price is None:
+        return False
+    if rung.get("direction") == "long":
+        return float(price) >= float(rung["target"])
+    return float(price) <= float(rung["target"])
+
+
 def stop_intact(rung, price):
     """A completed CRT stops being a setup once price is past its stop."""
     if not rung or rung.get("stop") is None or price is None:
@@ -383,8 +396,13 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
             return {"state": "turned", "reason": "crt_against_position", "setups": against,
                     "pos_side": side}
         return {"state": "wait", "reason": "in_trade"}
+    # a rung whose target price has already passed is finished, never live
+    spent = [r for r in confirmed if target_passed(r, price)]
+    confirmed = [r for r in confirmed if not target_passed(r, price)]
     if confirmed:
-        return {"state": "aligned", "reason": "crt", "setups": confirmed}
+        return {"state": "aligned", "reason": "crt", "setups": confirmed, "spent": spent}
+    if spent and not unconfirmed:
+        return {"state": "wait", "reason": "target_reached", "spent": spent}
     if unconfirmed:
         return {"state": "wait", "reason": "stop_not_confirmed",
                 "rung": unconfirmed[0], "held": unconfirmed}

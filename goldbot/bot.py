@@ -859,6 +859,9 @@ class GoldBot:
                 continue
             if not crt_mod.stop_intact(rung, snap["price_his"]):
                 continue
+            if crt_mod.target_passed(rung, snap["price_his"]):
+                # the move already happened: a finished rung is not an alert
+                continue
             key = "crt|%s|%d" % (rung["htf"], int(rung["candle2_ts"]))
             if self.store.alert_seen(key, 12 * 3600):
                 continue

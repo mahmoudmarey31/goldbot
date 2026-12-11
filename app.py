@@ -314,6 +314,21 @@ def make_handler(bot, store, sync, blob):
                     return self._send(200, {"ok": True, "sent": bool(text), "text": text})
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/reset":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    q = dict(x.split("=", 1) for x in query.split("&") if "=" in x)
+                    name = (q.get("key") or "").strip()
+                    # only the day markers a stale value could misfire on
+                    if name not in ("last_eod_day", "last_plan_day"):
+                        return self._send(400, {"ok": False, "error": "not a day marker"})
+                    was = store.get(name)
+                    store.set(name, None)
+                    return self._send(200, {"ok": True, "key": name, "was": was,
+                                            "now": store.get(name)})
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/feedtest":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
