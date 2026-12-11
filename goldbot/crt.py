@@ -11,13 +11,12 @@ Levels always come from the last CLOSED candle of the higher frame.
 """
 from .feed import closed_bars, TF_SECONDS
 
-# his frame list, 11 Dec 21:03, in his order: monthly, weekly, 4h, 1h. The daily
-# is not in it, so no daily rung is built or alerted.
-LADDER = [("1M", "1w"), ("1w", "4h"), ("4h", "15m"), ("1h", "5m")]
+# his frame list, 11 Dec, in his order: monthly, weekly, daily, 4h, 1h.
+LADDER = [("1M", "1w"), ("1w", "4h"), ("1d", "1h"), ("4h", "15m"), ("1h", "5m")]
 
 # The CRT only runs on these frames (his rule, 10 Dec). 15m and 5m are entry
 # frames inside a higher-frame CRT, never a CRT frame of their own.
-CRT_FRAMES = ("1M", "1w", "4h", "1h")
+CRT_FRAMES = ("1M", "1w", "1d", "4h", "1h")
 
 # The feed's hourly close sits below his broker's right at the hour boundary: on
 # his 02:00 candle the feed closed 3662.22 while the low he drew on his own

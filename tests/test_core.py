@@ -1928,8 +1928,8 @@ def test_the_frames_are_his_letters_in_his_order():
     """M, W, 4H, 1H: monthly first, no daily."""
     from goldbot import crt, text_ar
 
-    assert [htf for htf, _ in crt.LADDER] == ["1M", "1w", "4h", "1h"]
-    assert "1d" not in crt.CRT_FRAMES
+    assert [htf for htf, _ in crt.LADDER] == ["1M", "1w", "1d", "4h", "1h"]
+    assert [text_ar.frame_label(f) for f in crt.CRT_FRAMES] == ["M", "W", "D", "4H", "1H"]
     assert [text_ar.frame_label(f) for f in ("1M", "1w", "4h", "1h")] == ["M", "W", "4H", "1H"]
 
 

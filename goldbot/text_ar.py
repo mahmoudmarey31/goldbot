@@ -631,6 +631,23 @@ def frame_label(htf):
     return FRAME_LABEL.get(htf, (htf or "").upper())
 
 
+def zone_approach_line(kind_word, price):
+    """His line, 11 Dec 21:07: the price is on its way to a zone.
+
+    One line, the zone type where he put it and the price where x is. No stop, no
+    reward, no direction.
+    """
+    return "السعر رايح لمنطقه %s عند %s" % (kind_word, p(price))
+
+
+def zone_rejection_line(kind_words, targets=None):
+    """His line for a rejection at a zone, with the swing lows as the targets."""
+    line = "حصل رفض من %s" % kind_words
+    if targets:
+        line += " والاهداف القيعان: " + "، ".join(p(x) for x in targets)
+    return line
+
+
 def crt_template(rung):
     """His template, 11 Dec 21:03, character for character.
 
