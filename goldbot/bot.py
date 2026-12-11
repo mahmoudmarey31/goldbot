@@ -739,8 +739,26 @@ class GoldBot:
             text = text_ar.level_report(fresh_levels, snap["price_his"])
             log_line = "مستويات: %d" % len(fresh_levels)
             messages.append(("zone", text, log_line, {"events": fresh_levels}, text))
+        # his two zone alerts: the approach line, and the rejection block
+        crt_levels = []
+        for ev in singles:
+            if ev.get("type") == "crt":
+                r = ev.get("rung") or {}
+                lv = r.get("crh") if r.get("sweep_side") == "high" else r.get("crl")
+                if lv is not None:
+                    crt_levels.append((r.get("htf"), float(lv)))
+        for text, log_line, key, tf, edge in self.zone_alert_messages(snap):
+            if edge is not None and any(
+                    t0 == tf and abs(edge - l0) <= 2.0 for t0, l0 in crt_levels):
+                # a CRT alert is already naming this level this cycle: one
+                # message about one level, never two
+                continue
+            if self.store.alert_seen(key, 4 * 3600):
+                continue
+            messages.append(("zone2", text, log_line, {"key": key}, text))
         # stops and targets first, then structural, then zones
-        order = {"near_stop": 0, "near_target": 0, "near_trail": 0, "stop": 0, "crt": 1, "zone": 2}
+        order = {"near_stop": 0, "near_target": 0, "near_trail": 0, "stop": 0,
+                 "crt": 1, "zone": 2, "zone2": 2}
         messages.sort(key=lambda item: order.get(item[0], 3))
 
         sent = 0
@@ -755,6 +773,8 @@ class GoldBot:
                 self.log("alert withheld by cap: %s" % log_line)
                 continue
             self.send_text(text)
+            if kind == "zone2" and (cluster or {}).get("key"):
+                self.store.alert_mark(cluster["key"])
             self.store.set("last_why", {"ts": time.time(), "text": full})
             if kind not in ("near_stop", "near_target", "near_trail"):
                 # his position stays out of what a viewer receives or can ask for
@@ -898,6 +918,70 @@ class GoldBot:
         evs = [e for e in events if e.get("type") in self.LEVEL_EVENT_TYPES]
         fresh = self.level_report_fresh(evs, dry=True)
         return text_ar.level_report(fresh, snap["price_his"]) if fresh else None
+
+    ZONE_TFS = ("1h", "4h")
+
+    def zone_alert_messages(self, snap):
+        """His two zone alerts, 11 Dec 21:10.
+
+        One line when price comes within a quarter of that frame's range of a
+        zone edge, and his three-part rejection block when a closed candle
+        trades into a zone and closes back out of it. Zones are the three he
+        named, FVG, OB and RB, plus the Asia range edges, which keep their own
+        wording. Nothing is added: no stop, no reward, no side.
+        """
+        from . import levels as levels_mod
+        from . import zones as zones_mod
+        from .feed import closed_bars
+        bundle = snap.get("bundle") or {}
+        price = snap["price_his"]
+        offset = snap.get("offset") or 0.0
+        out = []
+        for tf in self.ZONE_TFS:
+            rows = closed_bars(bundle, tf)
+            if len(rows) < 3:
+                continue
+            series = [(b[0],) + tuple(float(x) + offset for x in b[1:]) for b in rows]
+            band = max(2.0, alerts_mod.NEAR_FRACTION * abs(series[-1][2] - series[-1][3]))
+            found = []
+            for g in levels_mod.find_fvgs(series):
+                found.append(("fvg", g["bot"] if g["kind"] == "fvg_up" else g["top"],
+                              g["bot"], g["top"], g["born"]))
+            for z in zones_mod.find_zones(series, tf):
+                found.append(("ob", z["edge"], z["bottom"], z["top"], z["born"]))
+            for r in zones_mod.find_rejection_blocks(series, tf):
+                found.append(("rb", r["edge"], r["bottom"], r["top"], r["born"]))
+            bar = series[-1]
+            for kind, edge, bot, top, born in found:
+                first = bot if bot > price else top          # the edge price meets first
+                if abs(first - price) <= band:
+                    out.append((text_ar.zone_approach_line(text_ar.ZONE_WORD[kind], first),
+                                "zone near %s %s %s" % (kind, tf, text_ar.p(first)),
+                                "zappro|%s|%s|%d" % (kind, tf, int(born)), tf, first))
+                if not (bar[2] >= bot and bar[3] <= top):
+                    continue
+                if bar[4] < bot:
+                    lows = [series[j][3] for j in zones_mod.swings(series, 2)[1]]
+                    tgts = sorted({round(x, 2) for x in lows if x < bar[4]}, reverse=True)[:3]
+                elif bar[4] > top:
+                    highs = [series[j][2] for j in zones_mod.swings(series, 2)[0]]
+                    tgts = sorted({round(x, 2) for x in highs if x > bar[4]})[:3]
+                else:
+                    continue
+                out.append((text_ar.zone_rejection_text(tgts),
+                            "zone rejected %s %s" % (kind, tf),
+                            "zrej|%s|%s|%d" % (kind, tf, int(bar[0])), tf, None))
+        asia = snap.get("asia") or {}
+        for side in ("high", "low"):
+            edge = asia.get(side)
+            if not edge:
+                continue
+            band = max(2.0, alerts_mod.NEAR_FRACTION * abs(asia["high"] - asia["low"]))
+            if abs(edge - price) <= band:
+                out.append((text_ar.zone_approach_line(text_ar.ZONE_WORD["asia"], edge),
+                            "zone near asia %s" % side,
+                            "zappro|asia|%s|%d" % (side, int(asia.get("start") or 0)), "1h", edge))
+        return out
 
     def crt_events(self, snap):
         """A rung of the ladder that just closed candle two back inside its range."""

@@ -1971,3 +1971,23 @@ def test_the_rejection_alert_is_his_three_part_shape():
     assert t.zone_rejection_text([]) == "حصل رفض من FVG &OB &RB\nاهدافك"
     assert t.zone_approach_line(t.ZONE_WORD["rb"], 3789.88) == "السعر رايح لمنطقه RB عند 3789.88"
     assert t.zone_approach_line(t.ZONE_WORD["ob"], 3754.74) == "السعر رايح لمنطقه OB عند 3754.74"
+
+
+def test_the_zone_alerts_are_built_from_live_bars_in_his_words():
+    """Both of his zone alerts come out of one scan, in his own phrasing."""
+    from goldbot import bot as bot_mod
+
+    class Z:
+        ZONE_TFS = bot_mod.GoldBot.ZONE_TFS
+        zone_alert_messages = bot_mod.GoldBot.zone_alert_messages
+
+    bars = [(i * 3600, 3690, 3695, 3688, 3694, 0) for i in range(6)]
+    bars += [(6 * 3600, 3694, 3700, 3693, 3699, 0),
+             (7 * 3600, 3699, 3706, 3698, 3705, 0),
+             (8 * 3600, 3705, 3708, 3696, 3697, 0)]
+    snap = {"bundle": {"1h": bars, "4h": bars, "_now": 9 * 3600 + 60},
+            "price_his": 3700.0, "offset": 0.0, "asia": {}}
+    out = Z().zone_alert_messages(snap)
+    texts = [t for t, _, _, _, _ in out]
+    assert all(t.startswith(("السعر رايح لمنطقه ", "حصل رفض من FVG &OB &RB")) for t in texts), texts
+    assert any(t.startswith("السعر رايح لمنطقه ") for t in texts), texts
