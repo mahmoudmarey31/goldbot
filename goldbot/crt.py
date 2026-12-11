@@ -126,6 +126,43 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     return state
 
 
+def entry_price(rung, price_his=None):
+    """The price the alert names as the entry, or None when it names none.
+
+    The entry is the entry-frame gap when price can still reach it, otherwise
+    candle three's open. Mirrors what crt_alert prints, so a guard built on this
+    can never disagree with the message he receives.
+    """
+    if not rung:
+        return None
+    direction = rung.get("direction")
+    fvg = rung.get("fvg") or {}
+    if fvg.get("bot") is not None and fvg.get("top") is not None:
+        bot_p, top_p = float(fvg["bot"]), float(fvg["top"])
+        at_price = price_his is not None and bot_p <= float(price_his) <= top_p
+        ahead = price_his is None or (float(price_his) < bot_p if direction == "short"
+                                      else float(price_his) > top_p)
+        if at_price or ahead:
+            return bot_p if direction == "short" else top_p
+    if rung.get("candle3_open") is not None:
+        return float(rung["candle3_open"])
+    return None
+
+
+def entry_side_ok(direction, entry, stop):
+    """False when the named entry sits on the wrong side of its own stop.
+
+    A long entered at or below its CRL is not a trade the message can describe.
+    The feed's close gap can put candle three's open there while his chart has
+    it inside the range, so such a CRT is held and logged, never pushed.
+    """
+    if direction not in ("long", "short") or entry is None or stop is None:
+        return True
+    if direction == "long":
+        return float(entry) > float(stop)
+    return float(entry) < float(stop)
+
+
 def _entry_fvg(ltf_bars, direction, crl=None, crh=None, look=12, min_gap=0.0):
     """Newest unmitigated gap on the entry frame, inside the CRT range.
 
@@ -202,12 +239,18 @@ def analyse(bundle):
         ltf_bars = closed_bars(bundle, ltf)
         raw = bundle.get(htf) or []
         forming = raw[-1] if htf_bars and raw and raw[-1][0] > htf_bars[-1][0] else None
+        raw_ltf = bundle.get(ltf) or []
+        if forming is None:
+            # candle three is open but the higher frame's cache stops at the
+            # last closed bar: fold it from the entry frame so its open is a
+            # real number the alert and the entry guard can both use
+            forming = _forming_bar(htf_bars[-1][0] if htf_bars else None,
+                                   raw_ltf, TF_SECONDS.get(htf))
         state = _rung_state(htf_bars, ltf_bars, forming)
         if not state:
             continue
         state["htf"] = htf
         state["ltf"] = ltf
-        raw_ltf = bundle.get(ltf) or []
         live = _live_state(htf_bars,
                            _forming_bar(htf_bars[-1][0] if htf_bars else None,
                                         raw_ltf, TF_SECONDS.get(htf)))

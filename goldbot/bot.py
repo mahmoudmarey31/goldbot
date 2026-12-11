@@ -700,6 +700,20 @@ class GoldBot:
         dropped = []       # a single price is not a zone: no stop to place
         for ev in singles:  # CRT completions stand on their own
             if ev["type"] == "crt":
+                body = text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"])
+                full = text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"])
+                entry = crt_mod.entry_price(ev["rung"], snap["price_his"])
+                if not crt_mod.entry_side_ok(ev["rung"].get("direction"), entry,
+                                             ev["rung"].get("stop")):
+                    # the named entry sits at or past its own stop: the feed's
+                    # close gap put it there. Counted in the held log, never sent.
+                    held.append(("entry_beyond_stop",
+                                 "CRT %s %s | entry %s stop %s gap %s" % (
+                                     ev["rung"]["htf"], ev["rung"].get("direction"),
+                                     text_ar.p(entry), text_ar.p(ev["rung"].get("stop")),
+                                     text_ar.p(abs(float(entry) - float(ev["rung"]["stop"])))),
+                                 body, full, [ev["key"]]))
+                    continue
                 if text_ar.setup_spent(ev["rung"], snap["price_his"]):
                     held.append(("spent_setup",
                                  "CRT %s %s" % (ev["rung"]["htf"], ev["rung"]["direction"]),
@@ -716,9 +730,7 @@ class GoldBot:
                                  text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"]),
                                  [ev["key"]]))
                     continue
-                body = text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"])
                 plain_body = body
-                full = text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"])
                 pos = snap.get("pos") or {}
                 rung_dir = ev["rung"].get("direction")
                 if pos.get("side") and rung_dir and rung_dir != pos["side"]:

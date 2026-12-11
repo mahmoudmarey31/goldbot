@@ -708,8 +708,13 @@ def crt_alert(rung, levels=None, now_ts=None, price_his=None):
             ref = float(price_his)
         rows.append("دخول: افتتاح الكاندل ٣ على %s%s" % (rung["ltf"], tail))
     edge = "CRL" if direction == "long" else "CRH"
+    # a stop level with no distance beats a zero or negative one: within the
+    # measured feed gap the entry and the stop are the same number, and "0.0
+    # نقطة" reads as a broken message rather than a tight stop
+    from .crt import CRT_CLOSE_SLACK
+    show = ref is not None and abs(float(ref) - float(rung["stop"])) > CRT_CLOSE_SLACK
     rows.append("ستوب: %s (%s%s)" % (p(rung["stop"]), edge,
-                                     "، %s نقطة" % pts(ref, rung["stop"]) if ref else ""))
+                                     "، %s نقطة" % pts(ref, rung["stop"]) if show else ""))
     target = float(rung["target"])
     rows.append("هدف ١: %s (الضفة التانية%s)" % (
         p(target), "، %s نقطة" % pts(ref, target) if ref else ""))

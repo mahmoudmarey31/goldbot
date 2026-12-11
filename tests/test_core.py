@@ -1905,6 +1905,48 @@ def test_his_own_0200_candle_is_a_crt_long_after_the_measured_feed_gap():
 
 
 
+def test_a_crt_whose_entry_sits_past_its_stop_is_held_not_pushed():
+    from goldbot import crt, text_ar
+
+    # the 03:00 hour opened at the 02:00 close, 3662.22, which the feed put
+    # below the CRL it then called a long stop
+    long_rung = {"htf": "1h", "ltf": "5m", "direction": "long", "sweep_side": "low",
+                 "crh": 3688.45, "crl": 3663.43, "stop": 3663.43, "target": 3688.45,
+                 "candle3_open": 3662.22, "fvg": None}
+    assert crt.entry_price(long_rung, 3665.0) == 3662.22
+    assert crt.entry_side_ok("long", 3662.22, 3663.43) is False
+    assert crt.entry_side_ok("long", 3668.00, 3663.43) is True
+    # a short entered at or above its CRH stop is the same fault mirrored
+    assert crt.entry_side_ok("short", 3690.0, 3688.45) is False
+    assert crt.entry_side_ok("short", 3685.0, 3688.45) is True
+    # no number, no judgement
+    assert crt.entry_side_ok("long", None, 3663.43) is True
+
+    # the gap on the entry frame is the named entry when price can reach it:
+    # price above the gap, so the long waits for the retest down into it
+    gap_rung = dict(long_rung, fvg={"bot": 3666.0, "top": 3667.5})
+    assert crt.entry_price(gap_rung, 3670.0) == 3667.5
+    assert crt.entry_side_ok("long", crt.entry_price(gap_rung, 3670.0), 3663.43) is True
+    # price below it: the gap is overhead, so the entry is candle three's open
+    assert crt.entry_price(gap_rung, 3665.0) == 3662.22
+
+
+def test_the_stop_line_never_prints_a_zero_distance():
+    from goldbot import text_ar
+
+    rung = {"htf": "1h", "ltf": "5m", "direction": "long", "sweep_side": "low",
+            "crh": 3688.45, "crl": 3663.43, "stop": 3663.43, "target": 3688.45,
+            "candle3_open": 3662.22, "fvg": None, "candle2_ts": 1796943600}
+    stop_line = [l for l in text_ar.crt_alert(rung, None, 1796947200, 3665.0).splitlines()
+                 if l.startswith("ستوب:")][0]
+    assert "نقطة" not in stop_line, stop_line          # within the gap: level only
+    wide = dict(rung, candle3_open=3670.0)
+    stop_line = [l for l in text_ar.crt_alert(wide, None, 1796947200, 3671.0).splitlines()
+                 if l.startswith("ستوب:")][0]
+    assert "6.6 نقطة" in stop_line, stop_line
+
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
