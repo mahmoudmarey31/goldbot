@@ -2227,6 +2227,7 @@ def test_the_market_shut_is_read_from_the_feed_not_a_calendar():
 
     class B:
         market_shut = bot_mod.GoldBot.market_shut
+        MARKET_SHUT_GRACE_S = bot_mod.GoldBot.MARKET_SHUT_GRACE_S
         cfg = {"alert_interval_minutes": 5}
         store = S()
 
