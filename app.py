@@ -329,6 +329,29 @@ def make_handler(bot, store, sync, blob):
                                             "now": store.get(name)})
                 except Exception as exc:  # noqa: BLE001
                     return self._send(500, {"ok": False, "error": repr(exc)})
+            if path == "/rawbars":
+                if not admin or key != admin:
+                    return self._send(404, {"ok": False, "error": "not found"})
+                try:
+                    from datetime import datetime as _dt
+                    from goldbot import feed as feed_mod
+                    q = dict(x.split("=", 1) for x in query.split("&") if "=" in x)
+                    tf = (q.get("tf") or "1h").strip()
+                    if tf not in feed_mod.TF_SECONDS:
+                        return self._send(400, {"ok": False, "error": "unknown frame"})
+                    n = max(1, min(60, int(q.get("n") or 6)))
+                    bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=True)
+                    rows = (bundle.get(tf) or [])[-n:]
+                    closed = {int(b[0]) for b in feed_mod.closed_bars(bundle, tf)}
+                    out = [{"ts": int(b[0]),
+                            "time": _dt.fromtimestamp(b[0], bot.tz).strftime("%d/%m %H:%M"),
+                            "o": round(float(b[1]), 2), "h": round(float(b[2]), 2),
+                            "l": round(float(b[3]), 2), "c": round(float(b[4]), 2),
+                            "closed": int(b[0]) in closed} for b in rows]
+                    return self._send(200, {"ok": True, "tf": tf, "count": len(out),
+                                            "bars": out})
+                except Exception as exc:  # noqa: BLE001
+                    return self._send(500, {"ok": False, "error": repr(exc)})
             if path == "/feedtest":
                 if not admin or key != admin:
                     return self._send(404, {"ok": False, "error": "not found"})
