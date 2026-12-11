@@ -90,6 +90,29 @@ def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
     return True, None
 
 
+def forming_htf(htf_bars, ltf_bars, htf_secs, ltf_secs):
+    """True when the last higher-frame bar's window is not yet filled.
+
+    The clock says it closed, but this feed fills a higher-frame bar late: at
+    18:05 on 11 Dec the 4h bar stamped 14:00 still held only the 14:00 and 15:00
+    hours, closing at 3720.29, while the 15m frame already had 18:00 and 3692.
+    Such a bar is treated as still forming, so the rung reads the bar before it
+    with its real numbers instead of being refused on a bar that is not finished.
+
+    Only decided when the entry frame starts exactly where the bar starts: with a
+    different session convention it is not this check's call to make.
+    """
+    if not htf_bars or not ltf_bars or not htf_secs or not ltf_secs:
+        return False
+    bar = htf_bars[-1]
+    start = float(bar[0])
+    end = start + float(htf_secs)
+    inside = [b for b in ltf_bars if start <= float(b[0]) < end]
+    if not inside or float(inside[0][0]) != start:
+        return False
+    return float(inside[-1][0]) + float(ltf_secs) < end
+
+
 def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL,
               now=None, grace=BAR_PUBLISH_GRACE):
     """Why the last closed higher-frame bar cannot be trusted, or None.
@@ -352,6 +375,10 @@ def analyse(bundle):
             continue
         htf_bars = closed_bars(bundle, htf)
         ltf_bars = closed_bars(bundle, ltf)
+        # a bar the entry frame has not filled yet is still forming, whatever the
+        # clock says: read the bar before it rather than a half-published one
+        if forming_htf(htf_bars, ltf_bars, TF_SECONDS.get(htf), TF_SECONDS.get(ltf)):
+            htf_bars = htf_bars[:-1]
         raw_ltf = bundle.get(ltf) or []
         state = _rung_state(htf_bars, ltf_bars)
         if not state:

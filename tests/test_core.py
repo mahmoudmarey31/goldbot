@@ -1797,6 +1797,28 @@ def test_a_bar_stamped_at_the_end_of_its_window_is_not_refused():
     assert crt.bar_fault([lying], bars, step, lstep, now=start + 48 * lstep + 1200) is not None
 
 
+def test_a_half_published_higher_bar_is_treated_as_still_forming():
+    from goldbot import crt
+    step, lstep = 14400, 900
+    start = 1796000000
+    # the 4h bar stamped start covers only its first two hours: the rest has not
+    # been published yet, so the rung must read the bar before it
+    full = [(start - step + i * lstep, 3780.0 if i == 0 else 3785.0, 3790.0, 3778.0, 3785.0)
+            for i in range(16)]
+    partial = [(start + i * lstep, 3790.0 if i == 0 else 3795.0, 3796.0, 3789.0, 3795.0)
+               for i in range(8)]
+    bars = [(start - 2 * step, 3770.0, 3782.0, 3768.0, 3780.0),
+            (start - step, 3780.0, 3790.0, 3778.0, 3785.0),
+            (start, 3790.0, 3796.0, 3789.0, 3795.0)]
+    assert crt.forming_htf(bars, full + partial, step, lstep) is True
+    assert crt.forming_htf(bars[:2], full, step, lstep) is False    # nothing inside: not our call
+    # and the analysis reads the previous bar, complete, with no refusal
+    data = crt.analyse({"4h": bars, "15m": full + partial, "_now": start + step + 1200})
+    rung = data["rungs"][0]
+    assert rung["candle2_ts"] == bars[1][0], rung
+    assert rung["refused"] is None, rung
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
