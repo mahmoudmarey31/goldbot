@@ -968,7 +968,7 @@ class GoldBot:
                     tgts = sorted({round(x, 2) for x in highs if x > bar[4]})[:3]
                 else:
                     continue
-                out.append((text_ar.zone_rejection_text(tgts),
+                out.append((text_ar.zone_rejection_text(text_ar.ZONE_WORD[kind], tgts),
                             "zone rejected %s %s" % (kind, tf),
                             "zrej|%s|%s|%d" % (kind, tf, int(bar[0])), tf, None))
         asia = snap.get("asia") or {}

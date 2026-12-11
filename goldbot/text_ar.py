@@ -644,16 +644,18 @@ def zone_approach_line(kind_word, price):
 ZONE_WORD = {"fvg": "FVG", "ob": "OB", "rb": "RB", "asia": "liquidity sweep (Asia)"}
 
 
-def zone_rejection_text(targets=None):
-    """His rejection alert, 11 Dec 21:10: one fixed line, then his word, then the numbers.
+def zone_rejection_text(kind_word, targets=None):
+    """His rejection alert, corrected 11 Dec 21:13: the one zone that was rejected.
 
-    حصل رفض من FVG &OB &RB
+    حصل رفض من FVG
     اهدافك
     X
     Y
     Z
+
+    Price is at one zone, not three, so the line names the single real type.
     """
-    rows = ["حصل رفض من FVG &OB &RB", "اهدافك"]
+    rows = ["حصل رفض من %s" % kind_word, "اهدافك"]
     for x in (targets or [])[:3]:
         rows.append(p(x))
     return "\n".join(rows)

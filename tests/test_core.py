@@ -1966,9 +1966,10 @@ def test_the_rejection_alert_is_his_three_part_shape():
     """One fixed line, his word, then the targets one per line, nearest first."""
     from goldbot import text_ar as t
 
-    assert t.zone_rejection_text([3683.55, 3641.27]) == (
-        "حصل رفض من FVG &OB &RB\nاهدافك\n3683.55\n3641.27")
-    assert t.zone_rejection_text([]) == "حصل رفض من FVG &OB &RB\nاهدافك"
+    assert t.zone_rejection_text("FVG", [3683.55, 3641.27]) == (
+        "حصل رفض من FVG\nاهدافك\n3683.55\n3641.27")
+    assert t.zone_rejection_text("OB", []) == "حصل رفض من OB\nاهدافك"
+    assert "&" not in t.zone_rejection_text("RB", [3700.0])
     assert t.zone_approach_line(t.ZONE_WORD["rb"], 3789.88) == "السعر رايح لمنطقه RB عند 3789.88"
     assert t.zone_approach_line(t.ZONE_WORD["ob"], 3754.74) == "السعر رايح لمنطقه OB عند 3754.74"
 
@@ -1989,5 +1990,6 @@ def test_the_zone_alerts_are_built_from_live_bars_in_his_words():
             "price_his": 3700.0, "offset": 0.0, "asia": {}}
     out = Z().zone_alert_messages(snap)
     texts = [t for t, _, _, _, _ in out]
-    assert all(t.startswith(("السعر رايح لمنطقه ", "حصل رفض من FVG &OB &RB")) for t in texts), texts
+    assert all(t.startswith(("السعر رايح لمنطقه ", "حصل رفض من ")) for t in texts), texts
+    assert all("&" not in t for t in texts), texts
     assert any(t.startswith("السعر رايح لمنطقه ") for t in texts), texts
