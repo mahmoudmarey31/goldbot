@@ -32,6 +32,73 @@ def close_inside(close, crl, crh, slack=CRT_CLOSE_SLACK):
     return (float(crl) - slack) < float(close) < (float(crh) + slack)
 
 
+# A higher-frame bar has to agree with the entry frame at its own boundaries.
+# The feed contradicted itself on 11 Dec: the 02:00 hourly bar closed about nine
+# points away from where the 5m bars opened at the same minute, and the same bar
+# came back with different numbers ten minutes later. This tolerance is MINE, a
+# technical number and not one of his rules: one provider's own bars should
+# agree to the tick, so a point is already generous.
+BAR_CHAIN_TOL = 1.0
+
+
+def bar_ohlc(bar):
+    """The four numbers of a bar, as a plain tuple for comparing later."""
+    return [float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])]
+
+
+def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL):
+    """Why the last closed higher-frame bar cannot be trusted, or None.
+
+    Cross-frame only. The hourly series chained perfectly to itself before and
+    after the revision, so a check inside one series would have passed a bar
+    that was wrong. What catches it is the entry frame: the higher bar's open
+    and close must be the open of the first entry-frame bar in its window and
+    the close of the last one, and no entry-frame bar may trade outside its
+    high or low. The boundaries are only compared when the entry frame actually
+    covers them, so a gap in the entry frame is not read as a fault.
+    """
+    if not htf_bars or not ltf_bars or not htf_secs or not ltf_secs:
+        return None
+    bar = htf_bars[-1]
+    start = float(bar[0])
+    end = start + float(htf_secs)
+    inside = [b for b in ltf_bars if start <= float(b[0]) < end]
+    if not inside:
+        return None
+    first, last = inside[0], inside[-1]
+    if float(first[0]) == start and abs(float(first[1]) - float(bar[1])) > tol:
+        return {"reason": "open_mismatch", "bar_ts": start,
+                "htf": round(float(bar[1]), 2), "ltf": round(float(first[1]), 2),
+                "gap": round(abs(float(first[1]) - float(bar[1])), 2)}
+    if float(last[0]) == end - float(ltf_secs) and abs(float(last[4]) - float(bar[4])) > tol:
+        return {"reason": "close_mismatch", "bar_ts": start,
+                "htf": round(float(bar[4]), 2), "ltf": round(float(last[4]), 2),
+                "gap": round(abs(float(last[4]) - float(bar[4])), 2)}
+    hi = max(float(b[2]) for b in inside)
+    lo = min(float(b[3]) for b in inside)
+    if float(bar[2]) > hi + tol or float(bar[3]) < lo - tol:
+        return {"reason": "envelope", "bar_ts": start,
+                "htf": [round(float(bar[2]), 2), round(float(bar[3]), 2)],
+                "ltf": [round(hi, 2), round(lo, 2)],
+                "gap": round(max(abs(float(bar[2]) - hi), abs(float(bar[3]) - lo)), 2)}
+    return None
+
+
+def bar_revised(seen, ohlc, tol=BAR_CHAIN_TOL):
+    """True when a bar already used by a rung came back with different numbers.
+
+    A bar that is revised after it was used cannot be quietly rebuilt: the rung
+    was read off the old numbers, so the rung is refused and the new numbers are
+    only used from the next cycle on. Takes a whole bar or the four numbers.
+    """
+    if not seen or not ohlc:
+        return False
+    now = [float(x) for x in (ohlc[1:5] if len(ohlc) >= 5 else ohlc)]
+    if len(seen) != len(now):
+        return True
+    return any(abs(float(a) - float(b)) > tol for a, b in zip(seen, now))
+
+
 def _forming_bar(last_closed_ts, ltf_raw, htf_secs):
     """The higher-frame candle that is still open, folded from the entry frame.
 
@@ -80,9 +147,10 @@ def _live_state(htf_bars, forming):
 def _rung_state(htf_bars, ltf_bars, forming=None):
     """Where candle two stands for one rung of the ladder.
 
-    Candle two is the last CLOSED higher-frame bar. The moment it closes is the
-    moment candle three opens, and that open is his entry: waiting for candle
-    three to close would hand him every signal one whole candle late.
+    Candle two is the last CLOSED higher-frame bar. The rung reports the frame's
+    own structure and its own numbers: the level that was swept, the side, the
+    body, the stop at the opposite end of the range candle and the target at the
+    other edge. It names no entry: the bot is an eye, not a trigger.
     """
     if len(htf_bars) < 2:
         return None
@@ -104,14 +172,13 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
         "crh": crh, "crl": crl, "range": crh - crl,
         "candle1_ts": candle1[0], "candle2_ts": candle2[0],
         "candle2_high": candle2[2], "candle2_low": candle2[3],
-        "candle3_ts": candle3[0] if candle3 else None,
-        "candle3_open": candle3[1] if candle3 else None,
+        "candle2_ohlc": bar_ohlc(candle2),
         "opened_inside": opened_inside, "body_inside": body_inside,
         "swept_high": swept_high, "swept_low": swept_low, "swept_both": swept_both,
         "sweep_side": "high" if swept_high else ("low" if swept_low else None),
         "complete": bool(done),
         "direction": None, "stop": None, "target": None,
-        "fvg": None,
+        "refused": None,
     }
     if done:
         if swept_high:  # swept the high and closed back under: short
@@ -122,8 +189,6 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
             state["direction"] = "long"
             state["stop"] = crl
             state["target"] = crh
-    # FVG on the entry frame that candle three could retest
-    state["fvg"] = _entry_fvg(ltf_bars, state["direction"], crl, crh)
     return state
 
 
@@ -184,72 +249,6 @@ def stop_intact_at(rung, price, level):
     return float(price) <= float(level)
 
 
-def entry_price(rung, price_his=None):
-    """The price the alert names as the entry, or None when it names none.
-
-    The entry is the entry-frame gap when price can still reach it, otherwise
-    candle three's open. Mirrors what crt_alert prints, so a guard built on this
-    can never disagree with the message he receives.
-    """
-    if not rung:
-        return None
-    direction = rung.get("direction")
-    fvg = rung.get("fvg") or {}
-    if fvg.get("bot") is not None and fvg.get("top") is not None:
-        bot_p, top_p = float(fvg["bot"]), float(fvg["top"])
-        at_price = price_his is not None and bot_p <= float(price_his) <= top_p
-        ahead = price_his is None or (float(price_his) < bot_p if direction == "short"
-                                      else float(price_his) > top_p)
-        if at_price or ahead:
-            return bot_p if direction == "short" else top_p
-    if rung.get("candle3_open") is not None:
-        return float(rung["candle3_open"])
-    return None
-
-
-def entry_side_ok(direction, entry, stop):
-    """False when the named entry sits on the wrong side of its own stop.
-
-    A long entered at or below its CRL is not a trade the message can describe.
-    The feed's close gap can put candle three's open there while his chart has
-    it inside the range, so such a CRT is held and logged, never pushed.
-    """
-    if direction not in ("long", "short") or entry is None or stop is None:
-        return True
-    if direction == "long":
-        return float(entry) > float(stop)
-    return float(entry) < float(stop)
-
-
-def _entry_fvg(ltf_bars, direction, crl=None, crh=None, look=12, min_gap=0.0):
-    """Newest unmitigated gap on the entry frame, inside the CRT range.
-
-    A gap that sits outside the range belongs to a different move, so it is not
-    an entry for this CRT: the entry is then candle three's open.
-    """
-    if not ltf_bars or len(ltf_bars) < 4 or not direction:
-        return None
-    start = max(2, len(ltf_bars) - look)
-    for i in range(len(ltf_bars) - 1, start - 1, -1):
-        b0, b2 = ltf_bars[i - 2], ltf_bars[i]
-        gap = None
-        if direction == "short" and b2[2] < b0[3] - min_gap:
-            gap = {"top": b0[3], "bot": b2[2], "born": ltf_bars[i][0]}
-            if any(b[2] >= gap["top"] for b in ltf_bars[i + 1:]):
-                gap = None
-        elif direction == "long" and b2[3] > b0[2] + min_gap:
-            gap = {"top": b2[3], "bot": b0[2], "born": ltf_bars[i][0]}
-            if any(b[3] <= gap["bot"] for b in ltf_bars[i + 1:]):
-                gap = None
-        if not gap:
-            continue
-        if crl is not None and crh is not None \
-                and not (gap["bot"] >= crl - 0.05 and gap["top"] <= crh + 0.05):
-            continue
-        return gap
-    return None
-
-
 def stop_intact(rung, price):
     """A completed CRT stops being a setup once price is past its stop."""
     if not rung or rung.get("stop") is None or price is None:
@@ -268,13 +267,10 @@ def shift_rung(rung, offset):
     """
     if not rung:
         return rung
-    for key in ("crh", "crl", "stop", "target", "candle3_open",
+    for key in ("crh", "crl", "stop", "target",
                 "candle2_high", "candle2_low"):
         if rung.get(key) is not None:
             rung[key] = float(rung[key]) + offset
-    for key in ("top", "bot"):
-        if rung.get("fvg") and rung["fvg"].get(key) is not None:
-            rung["fvg"][key] = float(rung["fvg"][key]) + offset
     live = rung.get("live")
     if live:
         for key in ("crh", "crl", "high", "low", "close"):
@@ -296,20 +292,20 @@ def analyse(bundle):
             continue
         htf_bars = closed_bars(bundle, htf)
         ltf_bars = closed_bars(bundle, ltf)
-        raw = bundle.get(htf) or []
-        forming = raw[-1] if htf_bars and raw and raw[-1][0] > htf_bars[-1][0] else None
         raw_ltf = bundle.get(ltf) or []
-        if forming is None:
-            # candle three is open but the higher frame's cache stops at the
-            # last closed bar: fold it from the entry frame so its open is a
-            # real number the alert and the entry guard can both use
-            forming = _forming_bar(htf_bars[-1][0] if htf_bars else None,
-                                   raw_ltf, TF_SECONDS.get(htf))
-        state = _rung_state(htf_bars, ltf_bars, forming)
+        state = _rung_state(htf_bars, ltf_bars)
         if not state:
             continue
         state["htf"] = htf
         state["ltf"] = ltf
+        # a bar the entry frame contradicts is refused before anything is read
+        # off it: no level, no stop, no target, no live line, and it is logged
+        fault = bar_fault(htf_bars, ltf_bars, TF_SECONDS.get(htf), TF_SECONDS.get(ltf))
+        if fault:
+            state["refused"] = fault
+            state["complete"] = False
+            out["rungs"].append(state)
+            continue
         live = _live_state(htf_bars,
                            _forming_bar(htf_bars[-1][0] if htf_bars else None,
                                         raw_ltf, TF_SECONDS.get(htf)))
@@ -373,11 +369,15 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
     if unconfirmed:
         return {"state": "wait", "reason": "stop_not_confirmed",
                 "rung": unconfirmed[0], "held": unconfirmed}
-    pending = [r for r in crt.get("rungs", []) if r["sweep_side"] and not r["complete"]]
+    pending = [r for r in crt.get("rungs", [])
+               if r.get("sweep_side") and not r.get("complete") and not r.get("refused")]
     # candle two that is still open, on every frame that has one: this is the
     # candle he is watching while the bot waits for the close.
     live = [r for r in crt.get("rungs", []) if (r.get("live") or {}).get("sweep_side")]
     if pending or live:
         return {"state": "wait", "reason": "candle_two_open",
                 "rung": pending[0] if pending else None, "live": live}
+    refused = [r for r in crt.get("rungs", []) if r.get("refused")]
+    if refused:
+        return {"state": "wait", "reason": "bar_refused", "refused": refused}
     return {"state": "stay_out", "reason": "nothing"}

@@ -100,27 +100,6 @@ def test_levels_use_last_closed_candle_not_the_one_before():
     assert highs and highs[0] == 105.0, highs
 
 
-def test_zone_inside_crt_entry_is_folded():
-    """A CRT message names its entry gap, so the same gap must not come again as a zone."""
-    from goldbot.bot import GoldBot
-    from goldbot.store import Store
-    cfg = Config("config.json")
-    bot = GoldBot(cfg, Store(":memory:"), log=lambda *a: None)
-    crt = {"type": "crt", "key": "crt|1h|1",
-           "rung": {"htf": "1h", "ltf": "5m", "fvg": {"bot": 3782.8, "top": 3783.6}},
-           "level": {"label": "1h", "price": 3782.8}}
-    retest = {"type": "fvg_retest", "key": "fvgretest|5m|1",
-              "level": {"label": "5m gap", "price": 3782.7}}
-    far = {"type": "break", "key": "break|4h|1", "level": {"label": "4h high", "price": 3790.0}}
-    clusters, singles = bot.group_events([retest, far])
-    kept = bot.drop_crt_entry_zones(clusters, [crt])
-    prices = [c["low"] for c in kept]
-    assert 3782.7 not in prices, kept          # folded into the CRT message
-    assert 3790.0 in prices, kept              # unrelated zone survives
-    mixed, _ = bot.group_events([retest, dict(far, level={"label": "x", "price": 3782.9})])
-    assert len(bot.drop_crt_entry_zones(mixed, [crt])) == 1   # mixed reasons stay
-
-
 def test_verdict_turns_when_crt_opposes_position():
     from goldbot import crt, text_ar
     rung = {"htf": "1h", "ltf": "5m", "sweep_side": "low", "direction": "long",
@@ -174,28 +153,6 @@ def test_news_at_the_same_minute_is_one_message():
         assert b.news_check() == 0, sent          # nothing repeats
     finally:
         newsmod.upcoming = real
-
-
-def test_gap_zone_does_not_repeat_every_cycle():
-    """Price grinding in one gap cluster must not ping every fifteen minutes."""
-    import time as _time
-    from goldbot.bot import GoldBot
-    cfg = Config("config.json")
-    b = GoldBot(cfg, Store(":memory:"), log=lambda *a: None)
-    gap = {"type": "fvg_retest", "key": "fvgretest|5m|1", "level": {"label": "5m gap", "price": 3779.1}}
-    other = {"type": "fvg_retest", "key": "fvgretest|5m|2", "level": {"label": "5m gap", "price": 3779.2}}
-    far = {"type": "fvg_retest", "key": "fvgretest|5m|3", "level": {"label": "5m gap", "price": 3810.0}}
-    brk = {"type": "break", "key": "break|1h|1", "level": {"label": "1h high", "price": 3779.0}}
-    b.store.set("gap_zone_last", {"low": 3778.2, "high": 3778.3, "ts": _time.time()})
-    clusters, _ = b.group_events([gap, other])
-    assert b.drop_repeated_gap_zones(clusters) == [], clusters      # same cluster, held
-    clusters, _ = b.group_events([far])
-    assert len(b.drop_repeated_gap_zones(clusters)) == 1            # a different gap still goes
-    clusters, _ = b.group_events([dict(brk)])
-    assert len(b.drop_repeated_gap_zones(clusters)) == 1            # levels are never held
-    b.store.set("gap_zone_last", {"low": 3778.2, "high": 3778.3, "ts": _time.time() - 46 * 60})
-    clusters, _ = b.group_events([gap, other])
-    assert len(b.drop_repeated_gap_zones(clusters)) == 1            # cooldown over
 
 
 def test_foreign_chat_cannot_take_the_bot():
@@ -274,16 +231,15 @@ def test_every_alert_states_the_side_in_one_word():
     long_rung = {"htf": "4h", "ltf": "15m", "sweep_side": "low", "direction": "long",
                  "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3844.0}
     short_rung = dict(long_rung, sweep_side="high", direction="short", stop=3844.0, target=3795.4)
-    assert text_ar.crt_alert(long_rung).splitlines()[0].startswith("الاتجاه: شرا")
-    assert text_ar.crt_alert(short_rung).splitlines()[0].startswith("الاتجاه: بيع")
-    swept_high = {"type": "sweep", "level": {"label": "1d high", "price": 3836.9, "kind": "high"}}
-    down_gap = {"type": "fvg_retest", "tf": "5m", "level": {"label": "5m gap", "price": 3836.9,
-                                                           "bot": 3835.5, "top": 3838.5, "up": False}}
-    zone = text_ar.zone_alert({"low": 3836.9, "high": 3836.9, "events": [swept_high, down_gap]}, 3837.0)
+    assert text_ar.crt_alert(long_rung).splitlines()[0].startswith("CRT 4h: شرا")
+    assert text_ar.crt_alert(short_rung).splitlines()[0].startswith("CRT 4h: بيع")
+    swept_high = {"type": "sweep", "tf": "1h",
+                  "level": {"label": "1d high", "price": 3836.9, "kind": "high"}}
+    zone = text_ar.zone_alert({"low": 3836.9, "high": 3836.9, "events": [swept_high]}, 3837.0)
     assert zone.splitlines()[0] == "الاتجاه: بيع", zone
-    up_gap = {"type": "fvg_retest", "tf": "5m", "level": {"label": "5m gap", "price": 3800.0,
-                                                         "bot": 3798.5, "top": 3801.5, "up": True}}
-    zone = text_ar.zone_alert({"low": 3800.0, "high": 3800.0, "events": [up_gap]}, 3800.5)
+    swept_low = {"type": "sweep", "tf": "1h",
+                 "level": {"label": "1d low", "price": 3800.0, "kind": "low"}}
+    zone = text_ar.zone_alert({"low": 3800.0, "high": 3800.0, "events": [swept_low]}, 3799.0)
     assert zone.splitlines()[0] == "الاتجاه: شرا", zone
 
 
@@ -303,8 +259,8 @@ def test_morning_plan_states_the_side_up_front():
                              verdict={"state": "aligned", "setups": [setup]})
     lines = text.splitlines()
     assert lines[0].startswith("خطة النهارده"), lines[0]
-    assert lines[1].startswith("الاتجاه: بيع"), lines[:4]
-    assert "CRT 4h" in lines[1], lines[:4]
+    assert lines[1].startswith("CRT 4h: بيع"), lines[:4]
+    assert "ستوب 3844.00 (CRH)" in lines[2], lines[:4]
     # a day with nothing to trade still says so in the same place
     text = text_ar.plan_text(cfg, tz, quote, 3824.8, levels, lvl_data, {}, None, None,
                              crt_data={"rungs": []}, asia=None,
@@ -324,79 +280,42 @@ def test_a_setup_whose_target_is_hit_is_not_a_side_any_more():
     assert text_ar.verdict_direction({"state": "aligned", "setups": [short]}, None, 3790.0)[0] is None
 
 
-def test_zone_message_names_the_frame_a_close_has_to_happen_on():
-    from goldbot import text_ar
-    evs = [{"type": "sweep", "tf": "1h", "level": {"label": "1d high", "price": 3819.7, "kind": "high"}},
-           {"type": "break", "tf": "5m", "level": {"label": "1h low", "price": 3813.2, "kind": "low"}}]
-    text = text_ar.zone_alert({"low": 3812.9, "high": 3819.7, "events": evs}, 3816.1)
-    assert "إغلاق 5m" in text, text                          # the finest frame in the zone
-    assert "ستوب:" in text and "هدف ١:" in text, text
-
-
-def test_a_zone_signal_carries_stop_and_targets_from_his_own_ladder():
-    from goldbot import text_ar
-    evs = [{"type": "sweep", "tf": "5m", "level": {"label": "1h high", "price": 3819.7, "kind": "high"}},
-           {"type": "fvg_retest", "tf": "5m",
-            "level": {"label": "فجوة على 5m", "price": 3816.0, "bot": 3812.9, "top": 3819.7, "up": False}}]
-    levels = [{"price": 3806.0, "label": "1h low"}, {"price": 3793.9, "label": "1w high"},
-              {"price": 3826.1, "label": "4h high"}]
-    text = text_ar.zone_alert({"low": 3812.9, "high": 3819.7, "events": evs}, 3816.0, levels)
-    assert text.splitlines()[0] == "الاتجاه: بيع", text
-    assert "ستوب: 3819.70" in text, text
-    assert "هدف ١: 3806.00" in text, text
-    assert "هدف ٢: 3793.90" in text, text
-    assert "3826.10" not in text
-
-
-def test_a_one_price_zone_refuses_to_invent_a_stop():
+def test_a_one_price_zone_reports_the_level_with_no_stop():
     from goldbot import text_ar
     evs = [{"type": "near_level", "level": {"label": "1d high", "price": 3836.5, "kind": "high"}}]
     text = text_ar.zone_alert({"low": 3836.5, "high": 3836.5, "events": evs}, 3836.9)
-    assert "مش محدد" in text and "ستوب:" not in text, text
-    assert len(text.splitlines()) == 1, text
+    assert "مستوى 3836.50" in text, text
+    assert "ستوب" not in text and "هدف" not in text and "دخول" not in text, text
 
 
 def test_a_crt_signal_names_its_stop_and_its_own_target_only():
-    """A CRT is its own trade: the opposite edge is the target, the ladder adds none."""
+    """A CRT is its own structure: the opposite edge is the target, the ladder adds none."""
     from goldbot import text_ar
     rung = {"htf": "4h", "ltf": "15m", "sweep_side": "low", "direction": "long", "complete": True,
-            "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3844.0}
+            "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3844.0,
+            "candle2_low": 3790.0, "candle2_high": 3841.0}
     levels = [{"price": 3849.3, "label": "1d high"}, {"price": 3861.0, "label": "1w high"}]
     text = text_ar.crt_alert(rung, levels)
-    assert text.splitlines()[0] == "الاتجاه: شرا - CRT 4h", text
-    assert "ستوب: 3795.40 (CRL)" in text, text
-    assert "هدف ١: 3844.00 (الضفة التانية" in text, text
-    assert "هدف ٢" not in text and "3849.30" not in text, text
-    assert len(text.splitlines()) == 4, text
+    assert text.splitlines()[0] == \
+        "CRT 4h: شرا | المستوى 3795.40 (CRL) | سحب تحت لـ 3790.00 | الجسم رجع جوه", text
+    assert "ستوب 3795.40 (CRL)" in text, text
+    assert "هدف 3844.00 (الضفة التانية)" in text, text
+    assert "3849.30" not in text and "3861.00" not in text, text
+    assert len(text.splitlines()) == 2, text
     full = text_ar.crt_alert_full(rung, levels)
-    assert "الهدف الأول: 3844.00" in full, full
-    assert "الهدف التاني" not in full and "3849.30" not in full, full
+    assert "الهدف 3844.00" in full, full
+    assert "3849.30" not in full and "دخول" not in full, full
 
 
-def test_a_zone_signal_says_so_when_price_already_left_it():
+def test_the_level_report_is_short_and_carries_no_trade():
     from goldbot import text_ar
-    evs = [{"type": "fvg_retest", "tf": "5m",
-            "level": {"label": "5m gap", "price": 3800.5, "bot": 3798.1, "top": 3803.0, "up": False}}]
-    levels = [{"price": 3793.94, "label": "week high"}, {"price": 3788.82, "label": "day open"}]
-    inside = text_ar.zone_alert({"low": 3800.5, "high": 3800.5, "events": evs}, 3801.0, levels)
-    assert "هدف ١: 3793.94" in inside and "هدف ٢: 3788.82" in inside, inside
-    late = text_ar.zone_alert({"low": 3800.5, "high": 3800.5, "events": evs}, 3791.0, levels)
-    assert "فات" in late, late
-    assert "3793.94" not in late, late          # a target price already passed is not offered
-    assert "هدف ١: 3788.82" in late, late
-
-
-def test_the_short_shape_is_five_lines_with_no_prose():
-    from goldbot import text_ar
-    evs = [{"type": "fvg_retest", "tf": "5m",
-            "level": {"label": "5m gap", "price": 3800.5, "bot": 3798.1, "top": 3803.0, "up": False}}]
-    levels = [{"price": 3793.94, "label": "قمة الأسبوع اللي فات / افتتاح الأسبوع"},
-              {"price": 3788.82, "label": "افتتاح اليوم"}]
-    text = text_ar.zone_alert({"low": 3800.5, "high": 3800.5, "events": evs}, 3801.0, levels)
+    evs = [{"type": "break", "tf": "1h", "bar": (1, 0, 0, 0, 0, 0),
+            "level": {"label": "CRH", "price": 3801.0, "watch_tf": "1h", "kind": "high"}}]
+    text = text_ar.zone_alert({"low": 3801.0, "high": 3801.0, "events": evs}, 3801.5)
     lines = text.splitlines()
-    assert len(lines) == 5, lines
-    assert lines[0] == "الاتجاه: بيع" and lines[2].startswith("ستوب: 3803.00 ("), lines
-    assert lines[3].startswith("هدف ١: 3793.94") and lines[4].startswith("هدف ٢: 3788.82"), lines
+    assert len(lines) == 3, lines
+    assert lines[0] == "الاتجاه: شرا" and lines[1] == "مستوى 3801.00", lines
+    assert "هدف" not in text and "ستوب" not in text, text
     assert "الأسباب" not in text and "منطقة شغل" not in text, text
 
 
@@ -431,57 +350,17 @@ def test_a_setup_whose_stop_is_gone_is_not_reported():
     assert alive["state"] == "aligned", alive
 
 
-def test_the_entry_gap_must_sit_inside_the_crt_range():
-    from goldbot import crt
-
-    def bar(ts, o, h, l, c):
-        return (ts, o, h, l, c, 10)
-
-    # a bullish gap far below the range is not an entry for this CRT
-    bars = [bar(0, 3800, 3801, 3799, 3800), bar(300, 3800, 3802, 3798, 3800),
-            bar(600, 3800, 3806, 3799, 3805), bar(900, 3805, 3810, 3806, 3809),
-            bar(1200, 3809, 3812, 3808, 3811)]
-    assert crt._entry_fvg(bars, "long", 3819.0, 3846.0) is None
-    inside = crt._entry_fvg(bars, "long", 3790.0, 3846.0)
-    assert inside and 3790.0 <= inside["bot"] <= inside["top"] <= 3846.0, inside
-
-
-def test_the_entry_line_says_how_old_the_triggering_candle_is():
+def test_a_level_report_carries_no_age_and_no_entry():
     from goldbot import text_ar as t
 
     now = 1_800_000_000.0
-    # a 5m candle that closed 7 minutes ago: entry line must own up to it
-    ev = {"type": "fvg_retest", "tf": "5m", "bar": (now - 420 - 300, 0, 0, 0, 0, 0),
-          "level": {"label": "فجوة", "price": 3800.5, "bot": 3798.1, "top": 3803.0,
-                    "up": False}}
-    levels = [{"label": "CRH", "price": 3820.0}, {"label": "CRL", "price": 3772.9}]
-    msg = t.zone_alert({"low": 3800.5, "high": 3800.5, "events": [ev]}, 3801.0, levels, now)
-    assert "قبل" in msg, msg
-    assert len(msg.splitlines()) <= 5, msg
-    # a candle that has not closed yet gets no age at all
-    assert t.bar_age(now - 60, "5m", now) == ""
-    assert t.bar_age(now - 600, "5m", now) == "قبل 5 د"
-
-
-def test_only_a_candle_close_event_carries_an_age():
-    from goldbot import text_ar as t
-
-    now = 1_800_000_000.0
-    levels = [{"label": "CRH", "price": 3820.0}, {"label": "CRL", "price": 3772.9}]
-    # a gap retest is a live price event: the gap's age must not be shown as
-    # if the signal were that old
-    gap = {"type": "fvg_retest", "tf": "5m", "key": "fvgretest|5m|%d" % int(now - 3600),
-           "level": {"label": "فجوة", "price": 3800.5, "bot": 3798.1, "top": 3803.0,
-                     "up": False, "born": now - 3600}}
-    msg = t.zone_alert({"low": 3800.5, "high": 3800.5, "events": [gap]}, 3801.0, levels, now)
-    assert "قبل" not in msg, msg
-    # a closed 5m candle that broke a level does carry one
     brk = {"type": "break", "tf": "5m", "bar": (now - 600, 0, 0, 0, 0, 0),
            "level": {"label": "CRH", "price": 3801.0, "watch_tf": "5m", "kind": "high"}}
     far = {"type": "sweep", "tf": "5m", "bar": (now - 600, 0, 0, 0, 0, 0),
            "level": {"label": "CRL", "price": 3808.0, "watch_tf": "5m", "kind": "low"}}
-    msg2 = t.zone_alert({"events": [brk, far]}, 3804.0, levels, now)
-    assert "قبل 5 د" in msg2, msg2
+    msg = t.zone_alert({"low": 3801.0, "high": 3808.0, "events": [brk, far]}, 3804.0, None, now)
+    assert "قبل" not in msg, msg                       # no candle age in a level report
+    assert "دخول" not in msg and "ستوب" not in msg, msg
 
 
 def test_a_recalibration_cannot_manufacture_a_break():
@@ -515,54 +394,6 @@ def test_a_recalibration_cannot_manufacture_a_break():
     evs = alerts.detect(S(), bundle, {"all": [dict(lv, price=3790.0)], "levels": []}, cfg,
                         3791.0, None, offset=3.0)
     assert not any(e["type"] == "break" for e in evs), evs
-
-
-def test_a_zone_whose_entry_has_gone_is_missed_not_pushed():
-    from goldbot import text_ar as t
-
-    evs = [{"type": "break", "tf": "5m", "bar": (1_800_000_000 - 600, 0, 0, 0, 0, 0),
-            "level": {"label": "CRH", "price": 3784.0, "watch_tf": "5m", "kind": "high"}},
-           {"type": "break", "tf": "5m", "bar": (1_800_000_000 - 600, 0, 0, 0, 0, 0),
-            "level": {"label": "CRL", "price": 3787.43, "watch_tf": "5m", "kind": "low"}}]
-    cluster = {"low": 3784.0, "high": 3787.43, "events": evs}
-    # price ran above the zone after a long signal: entry gone
-    assert t.zone_missed(cluster, 3790.0) is True
-    # price still inside or below: entry live
-    assert t.zone_missed(cluster, 3786.6) is False
-    assert t.zone_missed(cluster, 3783.0) is False
-    # and the wording it would have carried is still available for /why
-    assert "فات" in t.zone_alert(cluster, 3790.0, None, 1_800_000_000)
-
-
-def test_the_stop_can_never_print_equal_to_the_trigger():
-    from goldbot import text_ar as t
-
-    def zone(lo, hi):
-        evs = [{"type": "break", "tf": "5m", "bar": (1_800_000_000 - 600, 0, 0, 0, 0, 0),
-                "level": {"label": "a", "price": lo, "watch_tf": "5m", "kind": "high"}},
-               {"type": "break", "tf": "5m", "bar": (1_800_000_000 - 600, 0, 0, 0, 0, 0),
-                "level": {"label": "b", "price": hi, "watch_tf": "5m", "kind": "low"}}]
-        return {"low": lo, "high": hi, "events": evs}
-
-    levels = [{"price": 3792.58, "label": "x"}, {"price": 3799.05, "label": "y"}]
-    # a 1.7 point zone goes out like any other: no minimum width is his rule
-    narrow = t.zone_alert(zone(3785.75, 3787.43), 3787.20, levels, 1_800_000_000)
-    assert len(narrow.splitlines()) == 5, narrow
-    assert narrow.splitlines()[2] == "ستوب: 3785.75 (1.7 نقطة)", narrow
-    # one price is not a zone: no stop to place, nothing to send
-    refused = t.zone_alert(zone(3786.00, 3786.00), 3787.20, levels, 1_800_000_000)
-    assert len(refused.splitlines()) == 1 and "مفيش ستوب" in refused, refused
-    # a zone wide enough to report carries the geometry in points
-    text = t.zone_alert(zone(3783.43, 3787.43), 3787.20, levels, 1_800_000_000)
-    lines = text.splitlines()
-    assert len(lines) == 5, text
-    assert lines[1].startswith("دخول: إغلاق 5m فوق 3787.43"), lines
-    assert lines[2] == "ستوب: 3783.43 (4.0 نقطة)", lines
-    assert lines[3] == "هدف ١: 3792.58 (5.2 نقطة)", lines
-    assert "3787.43" not in lines[2], lines          # never the trigger on the stop line
-    # a level sitting on top of price is not a target
-    ahead = t.targets_beyond(levels, 3783.43, 3787.43, "long", price_his=3792.20)
-    assert [round(x[0], 2) for x in ahead] == [3799.05], ahead
 
 
 def test_a_narrow_gap_is_still_a_gap():
@@ -600,7 +431,6 @@ def test_the_crt_fires_when_candle_two_closes_not_a_candle_later():
     assert rung["complete"] is True, rung                 # no waiting for candle three
     assert rung["direction"] == "short" and rung["stop"] == 3800.0, rung
     assert rung["candle2_ts"] == c2[0], rung
-    assert rung["candle3_ts"] == forming3[0], rung
     # and it still holds if the forming candle has not printed yet
     bundle2 = {"1h": [c1, c2], "5m": [], "_now": now}
     assert crt.analyse(bundle2)["rungs"][0]["complete"] is True
@@ -730,40 +560,18 @@ def test_a_setup_that_completed_during_the_outage_is_logged_not_pushed():
 
 
 
-def test_a_crt_entry_inside_the_gap_is_named_alone():
+def test_a_crt_alert_names_no_entry_at_all():
+    """The eye reports structure: no entry word, no gap, no candle-three open."""
     from goldbot import text_ar
     rung = {"htf": "1h", "ltf": "5m", "sweep_side": "high", "direction": "short", "complete": True,
             "crh": 3804.63, "crl": 3776.54, "stop": 3804.63, "target": 3776.54,
-            "fvg": {"bot": 3794.12, "top": 3801.24}}
+            "candle2_high": 3808.10, "candle2_low": 3780.0}
     text = text_ar.crt_alert(rung, None, None, 3798.0)
-    line = text.splitlines()[1]
-    assert "فجوة 5m 3794.12-3801.24" in line, line
-    assert "افتتاح" not in line, line
-    assert "السعر" not in line, line
-
-
-def test_a_crt_gap_above_price_is_named_as_a_pending_limit_with_its_distance():
-    from goldbot import text_ar
-    rung = {"htf": "1h", "ltf": "5m", "sweep_side": "high", "direction": "short", "complete": True,
-            "crh": 3804.63, "crl": 3776.54, "stop": 3804.63, "target": 3776.54,
-            "fvg": {"bot": 3794.12, "top": 3801.24}}
-    text = text_ar.crt_alert(rung, None, None, 3784.1)
-    line = text.splitlines()[1]
-    assert "فوق السعر 10.0 نقطة" in line, line
-    assert "افتتاح" not in line, line
-    assert "10.5 نقطة" in text.splitlines()[2], text     # points stay tied to that entry
-
-
-def test_a_crt_gap_price_already_went_through_leaves_the_open_alone():
-    from goldbot import text_ar
-    rung = {"htf": "1h", "ltf": "5m", "sweep_side": "high", "direction": "short", "complete": True,
-            "crh": 3804.63, "crl": 3776.54, "stop": 3804.63, "target": 3776.54,
-            "fvg": {"bot": 3794.12, "top": 3801.24}}
-    text = text_ar.crt_alert(rung, None, None, 3803.0)
-    line = text.splitlines()[1]
-    assert "افتتاح الكاندل ٣" in line, line
-    assert "فجوة" not in line, line
-    assert "1.6 نقطة" in text.splitlines()[2], text      # stop measured from where he is
+    assert "دخول" not in text and "فجوة" not in text and "افتتاح" not in text, text
+    assert "المستوى 3804.63 (CRH)" in text and "سحب فوق لـ 3808.10" in text, text
+    assert "ستوب 3804.63 (CRH)" in text and "هدف 3776.54" in text, text
+    assert "مكافأة 28.09 نقطة" in text, text
+    assert len(text.splitlines()) == 2, text
 
 
 def test_the_minute_budget_refuses_the_eighth_call_and_recovers():
@@ -807,17 +615,6 @@ def test_a_spent_budget_serves_stored_twelve_data_bars_without_a_call():
     assert called == [], called
 
 
-def test_a_crt_open_entry_carries_points_from_the_open_not_from_price():
-    from goldbot import text_ar
-    rung = {"htf": "1h", "ltf": "5m", "sweep_side": "low", "direction": "long", "complete": True,
-            "crh": 3801.48, "crl": 3776.30, "stop": 3776.30, "target": 3801.48,
-            "candle3_open": 3782.91, "fvg": None}
-    text = text_ar.crt_alert(rung, None, None, 3781.70)
-    assert "افتتاح الكاندل ٣" in text.splitlines()[1], text
-    assert "6.6 نقطة" in text.splitlines()[2], text      # 3782.91 - 3776.30
-    assert "18.6 نقطة" in text.splitlines()[3], text     # 3801.48 - 3782.91
-
-
 def _break_cluster(kind, level_price, fire_ts, fire_close):
     ev = {"type": "break", "tf": "15m",
           "level": {"label": "level", "price": level_price, "kind": kind, "tf": "15m"},
@@ -825,60 +622,14 @@ def _break_cluster(kind, level_price, fire_ts, fire_close):
     return {"low": level_price, "high": level_price, "events": [ev]}
 
 
-def test_a_long_that_closes_beyond_and_returns_inside_stays_live():
-    from goldbot import text_ar
-    t0 = 1796880000
-    cl = _break_cluster("high", 3776.38, t0, 3777.20)
-    bundle = {"15m": [(t0, 3777.0, 3778.0, 3776.5, 3777.1),
-                      (t0 + 900, 3777.1, 3777.5, 3770.0, 3776.9)],
-              "_now": t0 + 1800}
-    assert text_ar.zone_killed(cl, bundle) is False
-    assert text_ar.zone_dead(cl, 3773.74, bundle) is False
-
-
-def test_a_long_dies_when_a_15m_closes_back_below_the_trigger():
-    from goldbot import text_ar
-    t0 = 1796880000
-    cl = _break_cluster("high", 3776.38, t0, 3777.20)
-    bundle = {"15m": [(t0, 3777.0, 3778.0, 3776.5, 3777.1),
-                      (t0 + 900, 3777.1, 3777.5, 3770.0, 3774.0)],
-              "_now": t0 + 1800}
-    assert text_ar.zone_killed(cl, bundle) is True
-    assert text_ar.zone_dead(cl, 3773.74, bundle) is True
-
-
-def test_a_short_dies_only_when_a_15m_closes_back_above_the_trigger():
-    from goldbot import text_ar
-    t0 = 1796880000
-    cl = _break_cluster("low", 3786.72, t0, 3785.00)
-    live = {"15m": [(t0, 3785.5, 3786.0, 3784.0, 3785.0),
-                    (t0 + 900, 3785.0, 3792.0, 3784.5, 3786.2)],
-            "_now": t0 + 1800}
-    dead = {"15m": [(t0, 3785.5, 3786.0, 3784.0, 3785.0),
-                    (t0 + 900, 3785.0, 3792.0, 3784.5, 3788.4)],
-            "_now": t0 + 1800}
-    assert text_ar.zone_killed(cl, live) is False
-    assert text_ar.zone_dead(cl, 3791.0, live) is False
-    assert text_ar.zone_killed(cl, dead) is True
-
-
-def test_a_pending_zone_with_no_break_yet_still_uses_the_price_rule():
-    from goldbot import text_ar
-    ev = {"type": "fvg_retest", "tf": "5m",
-          "level": {"label": "gap", "price": 3798.0, "bot": 3796.0, "top": 3800.0, "up": False}}
-    cl = {"low": 3796.0, "high": 3800.0, "events": [ev]}
-    assert text_ar.zone_dead(cl, 3791.0, {"15m": []}) is True      # price left the gap behind
-    assert text_ar.zone_dead(cl, 3798.0, {"15m": []}) is False     # still inside it
-
-
 def test_every_price_on_a_crt_rung_moves_onto_his_scale_together():
     from goldbot import crt
     rung = {"crh": 3789.58, "crl": 3769.48, "stop": 3769.48, "target": 3789.58,
-            "candle3_open": 3769.27, "fvg": {"top": 3801.24, "bot": 3794.12}}
+            "candle2_high": 3801.24, "candle2_low": 3765.12}
     crt.shift_rung(rung, 2.947)
-    assert round(rung["candle3_open"], 2) == 3772.22
+    assert round(rung["candle2_low"], 2) == 3768.07
+    assert round(rung["candle2_high"], 2) == 3804.19
     assert round(rung["stop"], 2) == 3772.43
-    assert round(rung["fvg"]["bot"], 2) == 3797.07
     assert round(rung["target"] - rung["stop"], 2) == 20.10     # a range is scale free
 
 
@@ -970,20 +721,6 @@ def test_the_line_goes_out_only_when_the_stop_actually_moves():
     assert len(sent) == 1 and "3775.00" in sent[0], sent
     assert bot.trail_stop(_snap(bars, 3796.0)) is None
     assert len(sent) == 1, sent
-
-
-def test_a_crt_entry_is_held_once_the_risk_outgrows_what_is_left_to_target_one():
-    from goldbot import text_ar
-    stop, target = 3767.16, 3803.97          # the 14:02 setup
-    middle = (stop + target) / 2.0            # 3785.565: risk and reward are equal here
-    assert text_ar.entry_left_nothing("long", middle - 0.01, stop, target) is False
-    assert text_ar.entry_left_nothing("long", middle, stop, target) is False
-    assert text_ar.entry_left_nothing("long", middle + 0.01, stop, target) is True
-    # the short mirror
-    assert text_ar.entry_left_nothing("short", middle + 0.01, target, stop) is False
-    assert text_ar.entry_left_nothing("short", middle - 0.01, target, stop) is True
-    # a stop already breached is not this rule's business
-    assert text_ar.entry_left_nothing("long", 3760.0, stop, target) is False
 
 
 def test_the_same_closed_bars_give_the_same_levels_minutes_apart():
@@ -1496,46 +1233,6 @@ def test_the_viewer_never_gets_his_trade_or_results():
     assert out == [(222, "zone why")] or "zone why" in out[0][1], out
 
 
-def test_a_fired_break_whose_entry_is_gone_or_has_no_target_is_held_not_pushed():
-    from goldbot import text_ar
-    t0 = 1796880000
-    # his 21:07 message: a short through 3714.43-3719.02, price already below, no level ahead
-    cl = {"low": 3714.43, "high": 3719.02,
-          "events": [{"type": "break", "tf": "15m", "bar": (t0, 3719.0, 3719.5, 3713.0, 3713.5),
-                      "level": {"label": "قاع", "price": 3714.43, "bot": 3714.43, "top": 3719.02,
-                                "kind": "low", "tf": "15m"},
-                      "key": "break|x"}]}
-    bundle = {"15m": [(t0, 3719.0, 3719.5, 3713.0, 3713.5)], "_now": t0 + 900}
-    levels = [{"price": 3722.0, "label": "فوق"}]            # nothing below price
-    assert text_ar.zone_dead(cl, 3712.0, bundle) is False   # the old gate let it through
-    assert text_ar.zone_hold_reason(cl, 3712.0, levels, bundle) == "missed_entry"
-    # price back inside the band: the retest is live, but still no target ahead
-    assert text_ar.zone_hold_reason(cl, 3716.0, levels, bundle) == "no_target"
-    # a target ahead and price inside the band: this one goes out
-    ahead = levels + [{"price": 3700.0, "label": "هدف"}]
-    assert text_ar.zone_hold_reason(cl, 3716.0, ahead, bundle) is None
-    assert "فات" not in text_ar.zone_alert(cl, 3716.0, ahead)
-    assert "هدف ١: 3700.00" in text_ar.zone_alert(cl, 3716.0, ahead)
-
-
-def test_the_alert_cycle_holds_a_missed_zone_and_keeps_it_for_the_next_time():
-    import tempfile
-    from goldbot import text_ar
-    bot, store = _bot_with_position(tempfile.mkdtemp(), "long", 1.0, 0.5)
-    store.set("position", None)
-    sent = []
-    bot.send_text = lambda text, chat_id=None: sent.append(text)
-    t0 = 1796880000
-    cl = {"low": 3714.43, "high": 3719.02,
-          "events": [{"type": "break", "tf": "15m", "bar": (t0, 3719.0, 3719.5, 3713.0, 3713.5),
-                      "level": {"label": "قاع", "price": 3714.43, "bot": 3714.43, "top": 3719.02,
-                                "kind": "low", "tf": "15m"},
-                      "key": "break|x"}]}
-    snap = {"price_his": 3712.0, "bundle": {"15m": [], "_now": t0}, "lvl": {"levels": []}, "offset": 0.0}
-    assert text_ar.zone_hold_reason(cl, snap["price_his"], snap["lvl"]["levels"], snap["bundle"]) == "missed_entry"
-    assert sent == []
-
-
 def test_a_candle_two_that_runs_both_sides_of_candle_one_is_not_a_crt():
     from goldbot import crt
     c1 = (0, 3755.0, 3797.5, 3755.7, 3790.0)
@@ -1545,28 +1242,6 @@ def test_a_candle_two_that_runs_both_sides_of_candle_one_is_not_a_crt():
     assert st["complete"] is True and st["direction"] == "short" and st["swept_both"] is False
     st = crt._rung_state([c1, both], [])
     assert st["complete"] is False and st["swept_both"] is True and st["direction"] is None
-
-
-def test_a_zone_alert_needs_a_live_crt_on_the_same_side_and_range():
-    from goldbot import text_ar
-    t0 = 1796880000
-    cl = {"low": 3726.0, "high": 3731.0,
-          "events": [{"type": "fvg_retest", "tf": "5m",
-                      "level": {"label": "gap", "price": 3728.0, "bot": 3726.0, "top": 3731.0,
-                                "up": True, "tf": "5m"}, "key": "g"}]}
-    levels = [{"price": 3760.0, "label": "فوق"}]
-    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
-            "crl": 3720.0, "crh": 3768.0, "stop": 3720.0, "target": 3768.0}
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0, rungs=[], need_crt=True) == "no_crt"
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
-                                    rungs=[dict(rung, direction="short")], need_crt=True) == "no_crt"
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
-                                    rungs=[dict(rung, complete=False)], need_crt=True) == "no_crt"
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
-                                    rungs=[dict(rung, crl=3727.0)], need_crt=True) == "no_crt"   # zone below the range
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0,
-                                    rungs=[dict(rung, stop=3730.0)], need_crt=True) == "no_crt"   # stop already broken
-    assert text_ar.zone_hold_reason(cl, 3729.0, levels, None, 0.0, rungs=[rung], need_crt=True) is None
 
 
 def test_each_frame_is_its_own_crt_and_no_frame_gates_another():
@@ -1624,49 +1299,12 @@ def test_the_plan_lists_every_frame_with_its_own_stop_and_target():
     text = text_ar.plan_text(cfg, tz, quote, 3800.0, levels, lvl_data, {}, None, None,
                              crt_data={"rungs": [four, hour]}, asia=None,
                              verdict={"state": "aligned", "setups": [four, hour]})
-    assert "CRT 4h" in text and "CRT 1h" in text, text
-    assert "ستوب: 3844.00 (CRH)" in text, text          # the short frame's own stop
-    assert "ستوب: 3760.00 (CRL)" in text, text          # the long frame's own stop
-    assert "هدف: 3795.40" in text and "هدف: 3810.00" in text, text
-    # the side is not stated once for the day: each frame carries its own, named
-    assert "الاتجاه: بيع - CRT 4h" in text and "الاتجاه: شرا - CRT 1h" in text, text
+    assert "CRT 4h: بيع" in text and "CRT 1h: شرا" in text, text
+    assert "ستوب 3844.00 (CRH)" in text, text          # the short frame's own stop
+    assert "ستوب 3760.00 (CRL)" in text, text          # the long frame's own stop
+    assert "هدف 3795.40" in text and "هدف 3810.00" in text, text
     assert "هدف ٢" not in text and "هدف 2" not in text, text
-
-
-def test_a_zone_inside_a_crt_takes_that_crts_stop_and_target_only():
-    from goldbot import text_ar
-    evs = [{"type": "fvg_retest", "tf": "5m",
-            "level": {"label": "5m gap", "price": 3728.5, "bot": 3726.0, "top": 3731.0, "up": True}}]
-    levels = [{"price": 3745.0, "label": "1h high"}, {"price": 3752.0, "label": "1d high"}]
-    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
-            "crl": 3720.0, "crh": 3768.0, "stop": 3720.0, "target": 3768.0}
-    text = text_ar.zone_alert({"low": 3726.0, "high": 3731.0, "events": evs}, 3729.0, levels,
-                              rung=rung)
-    assert "CRT 1h" in text, text
-    assert "ستوب: 3720.00" in text, text                # the CRT's CRL, not the zone edge
-    assert "هدف ١: 3768.00" in text, text               # the CRT's opposite edge
-    assert "3745.00" not in text and "3752.00" not in text, text   # no ladder targets
-    assert "هدف ٢" not in text, text
-    full = text_ar.zone_alert_full({"low": 3726.0, "high": 3731.0, "events": evs}, 3729.0, levels,
-                                   rung=rung)
-    assert "3720.00" in full and "3768.00" in full, full
-    assert "3745.00" not in full and "3752.00" not in full, full
-
-
-def test_a_late_entry_inside_a_crt_is_held_not_pushed():
-    """Its own CRT sets stop and target, so its own range decides what is left to gain."""
-    from goldbot import text_ar
-    evs = [{"type": "fvg_retest", "tf": "5m",
-            "level": {"label": "5m gap", "price": 3728.5, "bot": 3726.0, "top": 3731.0, "up": True}}]
-    levels = [{"price": 3745.0, "label": "1h high"}]
-    rung = {"htf": "1h", "ltf": "5m", "complete": True, "direction": "long",
-            "crl": 3720.0, "crh": 3739.0, "stop": 3720.0, "target": 3739.0}
-    cluster = {"low": 3726.0, "high": 3731.0, "events": evs}
-    # 3730.5 is past the midpoint of 3720-3739: what is left is smaller than the risk
-    assert text_ar.zone_hold_reason(cluster, 3730.5, levels, None, 0.0,
-                                    rungs=[rung], need_crt=True) == "late_entry"
-    assert text_ar.zone_hold_reason(cluster, 3727.0, levels, None, 0.0,
-                                    rungs=[rung], need_crt=True) is None
+    assert "دخول" not in text, text                    # no entry anywhere in the plan
 
 
 def test_a_wide_range_does_not_hide_the_frame_inside_it():
@@ -1675,7 +1313,10 @@ def test_a_wide_range_does_not_hide_the_frame_inside_it():
     step = feed.TF_SECONDS["4h"]
     wide = [(t0, 3900.0, 4000.0, 3800.0, 3950.0),
             (t0 + step, 3900.0, 3990.0, 3780.0, 3890.0)]
-    ltf = mk_bars(20, start=t0, step=900, price=3890.0)
+    # the entry frame has to agree with the bar it builds, or the bar is refused
+    ltf = [(t0 + step + i * 900, 3900.0 if i == 0 else 3890.0,
+            3990.0 if i == 5 else 3900.0, 3780.0 if i == 5 else 3880.0, 3890.0)
+           for i in range(16)]
     bundle = {"4h": wide, "15m": ltf, "_now": t0 + 2 * step}
     data = crt.analyse(bundle)
     assert "best" not in data, data
@@ -1683,9 +1324,8 @@ def test_a_wide_range_does_not_hide_the_frame_inside_it():
     assert rung["complete"] and rung["direction"] == "long", rung
     assert rung["range"] > 120.0, rung                  # a wide range is context, not a veto
     v = crt.verdict(data, None, 3850.0, False)
-    # named either way: since 03:15 a rung whose stop sits inside its own wick
-    # is held rather than reported as a setup, and this 4h stop is at the CRL
-    # with the wick 20 points past it
+    # named either way: a rung whose stop sits inside its own wick is held
+    # rather than reported as a setup, and this 4h stop is at the CRL
     named = [r["htf"] for r in (v.get("setups") or [])] + [r["htf"] for r in (v.get("held") or [])]
     assert named == ["4h"], v
     assert v["reason"] == "stop_not_confirmed", v
@@ -1910,46 +1550,15 @@ def test_his_own_0200_candle_is_a_crt_long_after_the_measured_feed_gap():
 
 
 
-def test_a_crt_whose_entry_sits_past_its_stop_is_held_not_pushed():
-    from goldbot import crt, text_ar
-
-    # the 03:00 hour opened at the 02:00 close, 3662.22, which the feed put
-    # below the CRL it then called a long stop
-    long_rung = {"htf": "1h", "ltf": "5m", "direction": "long", "sweep_side": "low",
-                 "crh": 3688.45, "crl": 3663.43, "stop": 3663.43, "target": 3688.45,
-                 "candle3_open": 3662.22, "fvg": None}
-    assert crt.entry_price(long_rung, 3665.0) == 3662.22
-    assert crt.entry_side_ok("long", 3662.22, 3663.43) is False
-    assert crt.entry_side_ok("long", 3668.00, 3663.43) is True
-    # a short entered at or above its CRH stop is the same fault mirrored
-    assert crt.entry_side_ok("short", 3690.0, 3688.45) is False
-    assert crt.entry_side_ok("short", 3685.0, 3688.45) is True
-    # no number, no judgement
-    assert crt.entry_side_ok("long", None, 3663.43) is True
-
-    # the gap on the entry frame is the named entry when price can reach it:
-    # price above the gap, so the long waits for the retest down into it
-    gap_rung = dict(long_rung, fvg={"bot": 3666.0, "top": 3667.5})
-    assert crt.entry_price(gap_rung, 3670.0) == 3667.5
-    assert crt.entry_side_ok("long", crt.entry_price(gap_rung, 3670.0), 3663.43) is True
-    # price below it: the gap is overhead, so the entry is candle three's open
-    assert crt.entry_price(gap_rung, 3665.0) == 3662.22
-
-
-def test_the_stop_line_never_prints_a_zero_distance():
+def test_the_stop_line_carries_no_distance_at_all():
     from goldbot import text_ar
-
-    rung = {"htf": "1h", "ltf": "5m", "direction": "long", "sweep_side": "low",
+    rung = {"htf": "1h", "direction": "long", "sweep_side": "low",
             "crh": 3688.45, "crl": 3663.43, "stop": 3663.43, "target": 3688.45,
-            "candle3_open": 3662.22, "fvg": None, "candle2_ts": 1796943600}
-    stop_line = [l for l in text_ar.crt_alert(rung, None, 1796947200, 3665.0).splitlines()
-                 if l.startswith("ستوب:")][0]
-    assert "نقطة" not in stop_line, stop_line          # within the gap: level only
-    wide = dict(rung, candle3_open=3670.0)
-    stop_line = [l for l in text_ar.crt_alert(wide, None, 1796947200, 3671.0).splitlines()
-                 if l.startswith("ستوب:")][0]
-    assert "6.6 نقطة" in stop_line, stop_line
-
+            "candle2_low": 3654.32, "candle2_high": 3672.21}
+    text = text_ar.crt_alert(rung)
+    stop_part = [l for l in text.splitlines() if "ستوب" in l][0].split("|")[0]
+    assert "نقطة" not in stop_part, stop_part
+    assert "3663.43" in stop_part, stop_part
 
 
 def test_a_crt_whose_stop_sits_inside_its_own_sweep_is_held():
@@ -2016,6 +1625,86 @@ def test_every_crt_is_held_while_the_stop_rule_is_open():
     assert crt.effective_stop(long_rung) == 3661.89
     assert crt.effective_stop(short_rung) == 3672.60
 
+
+
+def test_a_higher_frame_bar_that_contradicts_the_entry_frame_is_refused():
+    """Cross-frame only: the hourly series chained fine even when the bar was wrong."""
+    from goldbot import crt
+    step, lstep = 3600, 300
+    start = 1796000000
+    clean = [(start + i * lstep, 3790.0 if i == 0 else 3795.0, 3796.0, 3789.0, 3795.0)
+             for i in range(12)]
+    hour = (start, 3790.0, 3796.0, 3789.0, 3795.0)
+    assert crt.bar_fault([hour], clean, step, lstep) is None
+    # the feed's hourly close contradicts the 5m bars at the same minute
+    bad_close = (start, 3790.0, 3796.0, 3789.0, 3804.0)
+    fault = crt.bar_fault([bad_close], clean, step, lstep)
+    assert fault["reason"] == "close_mismatch" and fault["gap"] == 9.0, fault
+    # a wick no 5m bar ever traded
+    bad_wick = (start, 3790.0, 3796.0, 3770.0, 3795.0)
+    assert crt.bar_fault([bad_wick], clean, step, lstep)["reason"] == "envelope"
+    # an entry frame that does not cover the boundary is not a fault
+    partial = [b for b in clean if b[0] < start + step - lstep]
+    assert crt.bar_fault([bad_close], partial, step, lstep) is None
+
+
+def test_a_refused_bar_never_becomes_a_setup():
+    from goldbot import crt
+    step = 3600
+    now = 1_800_000_000.0
+    c1 = (now - 2 * step, 3790.0, 3800.0, 3780.0, 3790.0)
+    c2 = (now - step, 3790.0, 3806.0, 3788.0, 3795.0)      # sweeps the high, closes inside
+    clean5 = [(now - step + i * 300, 3790.0 if i == 0 else 3795.0,
+               3806.0 if i == 3 else 3796.0, 3788.0 if i == 7 else 3789.0, 3795.0)
+              for i in range(12)]
+    assert crt.analyse({"1h": [c1, c2], "5m": clean5, "_now": now})["rungs"][0]["complete"] is True
+    lying = [(b[0], b[1], b[2], b[3], 3810.0) for b in clean5]   # the 5m says 3810, not 3795
+    data = crt.analyse({"1h": [c1, c2], "5m": lying, "_now": now})
+    rung = data["rungs"][0]
+    assert rung["refused"] and rung["refused"]["reason"] == "close_mismatch", rung
+    assert rung["complete"] is False, rung
+    v = crt.verdict(data, None, 3795.0, False)
+    assert not (v.get("setups") or []), v
+    assert v["reason"] == "bar_refused", v
+
+
+def test_a_revised_bar_refuses_the_rung_and_never_rebuilds_it():
+    import tempfile
+    from goldbot import crt
+    bot, store = _bot_with_position(tempfile.mkdtemp(), "long", 3785.0, 3770.0)
+    step = 3600
+    now = 1_800_000_000.0
+    c1 = (now - 2 * step, 3790.0, 3800.0, 3780.0, 3790.0)
+    c2 = (now - step, 3790.0, 3806.0, 3788.0, 3795.0)
+    first = crt.analyse({"1h": [c1, c2], "5m": [], "_now": now})
+    bot.guard_bars(first)
+    assert first["rungs"][0]["refused"] is None, first["rungs"][0]
+    # the feed rewrites the closed bar under us, the way it did at 03:19
+    c2b = (now - step, 3790.0, 3806.0, 3750.0, 3795.0)
+    second = crt.analyse({"1h": [c1, c2b], "5m": [], "_now": now})
+    bot.guard_bars(second)
+    rung = second["rungs"][0]
+    assert rung["refused"]["reason"] == "bar_revised", rung
+    assert rung["complete"] is False, rung
+    assert not (crt.verdict(second, None, 3795.0, False).get("setups") or [])
+    logged = [m for m in (store.get("missed_log") or []) if m["reason"] == "bar_revised"]
+    assert len(logged) == 1, logged
+    # and it stays refused: the new numbers never rebuild the same rung
+    third = crt.analyse({"1h": [c1, c2b], "5m": [], "_now": now})
+    bot.guard_bars(third)
+    assert third["rungs"][0]["refused"]["reason"] == "bar_revised", third["rungs"][0]
+    logged = [m for m in (store.get("missed_log") or []) if m["reason"] == "bar_revised"]
+    assert len(logged) == 1, logged                       # logged once, not every cycle
+
+
+def test_the_break_and_sweep_buffers_are_wider_than_the_measured_gap():
+    from goldbot.config import DEFAULTS
+    # the parent's numbers (11 Dec, 15:10), not his: the measured broker gap
+    # runs 0.5 to 1.5 points, so a buffer smaller than that fires on feed noise
+    assert DEFAULTS["break_buffer_points"] == 2.5
+    assert DEFAULTS["sweep_min_points"] == 2.5
+    assert DEFAULTS["break_buffer_points"] > 1.5
+    assert DEFAULTS["sweep_min_points"] > 1.5
 
 
 if __name__ == "__main__":

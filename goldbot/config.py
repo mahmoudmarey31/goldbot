@@ -13,8 +13,11 @@ PROFILES = {
         "yahoo_symbol": "GC=F",
         "zone_levels_per_side": 0,      # supply/demand zones were built for the Nasdaq only
         "approach_points": 8.0,
-        "break_buffer_points": 1.5,
-        "sweep_min_points": 1.0,
+        # both buffers are the parent's numbers (11 Dec, 15:10), not his: the
+        # measured broker-versus-feed gap runs 0.5 to 1.5 points, so a buffer
+        # smaller than that would call breaks and sweeps on the feed's own noise
+        "break_buffer_points": 2.5,
+        "sweep_min_points": 2.5,
         "calibration_sane_band": 120.0,
         "usd_per_point_per_lot": 100.0,
         "chart_range_points": 120.0,

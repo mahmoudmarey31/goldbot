@@ -18,5 +18,5 @@
   "send_events": true,
   "chat_id": 0,
   "twelvedata_key": "",
-  "pushes_off": false
+  "pushes_off": true
 }

@@ -20,8 +20,7 @@ from .telegram import Telegram
 # Events that offer him a side. Inside a high-impact news window they are logged
 # and left unmarked, not pushed: a stop or target on a trade he already has is
 # not in this list, because that is his trade and not a new side.
-ENTRY_EVENT_TYPES = ("crt", "sweep", "break", "near_level", "fvg_filled",
-                     "fvg_retest", "asia_touch")
+ENTRY_EVENT_TYPES = ("crt", "sweep", "break", "near_level", "asia_touch")
 
 
 def ocr_candidates(path):
@@ -104,6 +103,7 @@ class GoldBot:
         crt_data = crt_mod.analyse(bundle)
         for rung in crt_data["rungs"]:
             crt_mod.shift_rung(rung, offset)
+        self.guard_bars(crt_data)
         if asia:
             asia["high"] += offset
             asia["low"] += offset
@@ -117,6 +117,71 @@ class GoldBot:
                 "price_his": price_his, "lvl": lvl, "struct": struct,
                 "pos": pos, "calib": calib, "crt": crt_data, "asia": asia,
                 "verdict": verdict, "blackout": blackout}
+
+    # ------------------------------------------------------- bar integrity
+    @staticmethod
+    def _fault_words(fault):
+        """The log line for a refused bar: both sides of the disagreement."""
+        reason = (fault or {}).get("reason")
+        if reason == "bar_revised":
+            return "اتغيرت بعد ما استخدمتها: كانت %s وبقت %s (فرق %s)" % (
+                fault.get("was"), fault.get("now"), fault.get("gap"))
+        if reason in ("open_mismatch", "close_mismatch", "envelope"):
+            return "الفريم الأعلى %s وفريم الدخول %s (فرق %s)" % (
+                fault.get("htf"), fault.get("ltf"), fault.get("gap"))
+        return str(fault)
+
+    def guard_bars(self, crt_data):
+        """Refuse every rung whose bar the feed contradicted, and log it once.
+
+        Two ways a bar is refused. The entry frame disagrees with it at its own
+        boundaries (crt.bar_fault, found while the rung is built), or the same
+        timestamp came back with different numbers after the bot had already
+        used it. A refused rung keeps its numbers for the log but is dropped
+        from the verdict, the plan, the alerts and the chart, and a revised bar
+        stays refused for good: the rung is never rebuilt on the new numbers.
+        """
+        seen = self.store.get("bar_seen") or {}
+        refused = self.store.get("bar_refused") or {}
+        logged = list(self.store.get("bar_fault_logged") or [])
+        fresh_seen, fresh_refused, new_log = {}, {}, []
+        for rung in crt_data.get("rungs", []):
+            ts = rung.get("candle2_ts")
+            if not ts:
+                continue
+            key = "%s|%d" % (rung.get("htf"), int(ts))
+            ohlc = rung.get("candle2_ohlc")
+            if key in refused:
+                rung["refused"] = refused[key]
+                rung["complete"] = False
+            elif ohlc and crt_mod.bar_revised(seen.get(key), ohlc):
+                was = seen.get(key) or []
+                gaps = [abs(float(a) - float(b)) for a, b in zip(was, ohlc)]
+                rung["refused"] = {"reason": "bar_revised", "bar_ts": int(ts),
+                                   "was": [round(float(x), 2) for x in was],
+                                   "now": [round(float(x), 2) for x in ohlc],
+                                   "gap": round(max(gaps or [0.0]), 2)}
+                rung["complete"] = False
+                fresh_refused[key] = rung["refused"]
+            fault = rung.get("refused")
+            if fault:
+                log_key = "%s|%s" % (key, fault.get("reason"))
+                if log_key not in logged:
+                    logged.append(log_key)
+                    new_log.append({"ts": int(time.time()), "reason": fault.get("reason"),
+                                    "line": "%s %s | %s" % (rung.get("htf"), key.split("|")[1],
+                                                            self._fault_words(fault)),
+                                    "text": ""})
+                    self.log("bar refused on %s: %s" % (rung.get("htf"), fault))
+            if ohlc:
+                fresh_seen[key] = ohlc
+        if new_log:
+            missed = (self.store.get("missed_log") or []) + new_log
+            self.store.set("missed_log", missed[-30:])
+        newest = sorted(fresh_seen.items(), key=lambda kv: int(kv[0].split("|")[1]))[-12:]
+        self.store.set("bar_seen", dict(newest))
+        self.store.set("bar_refused", fresh_refused)
+        self.store.set("bar_fault_logged", logged[-40:])
 
     # --------------------------------------------------------------- sending
     SCALE_TAG = "المستويات على سكيل الفيد، مش على شارتك. ابعتلي السعر اللي على شارت Exness وأنا أعاير."
@@ -325,28 +390,6 @@ class GoldBot:
             if lo <= lv["price"] <= hi:
                 out.append("%s  %s" % (text_ar.p(lv["price"]), lv["label"]))
         return out[:8]
-
-    def fvg_events(self, snap):
-        seen = self.store.get("fvg_seen", {}) or {}
-        fresh = {}
-        for tf in ("1h", "15m"):
-            # closed candles only: a gap whose third candle is still forming can
-            # repaint before it ever existed, and an alert on it is a guess
-            for gap in levels_mod.find_fvgs(feed.closed_bars(snap["bundle"], tf), max_age=90,
-                                            min_gap=levels_mod.MIN_GAP_POINTS, keep=6):
-                fresh["%s|%d" % (tf, int(gap["born"]))] = {
-                    "tf": tf, "top": gap["top"], "bot": gap["bot"],
-                    "up": gap["kind"] == "fvg_up"}
-        events = []
-        price = snap["price_his"]
-        for key, info in seen.items():
-            if key in fresh:
-                continue
-            crossed = price <= info["bot"] if info["up"] else price >= info["top"]
-            if crossed:
-                events.append({"type": "fvg_filled", "level": info, "key": "fvgfill|" + key})
-        self.store.set("fvg_seen", fresh)
-        return events
 
     @viewer_aware
     def do_chart(self, chat_id=None, tf=None):
@@ -560,45 +603,6 @@ class GoldBot:
                 clusters.append({"low": price, "high": price, "events": [ev]})
         return clusters, singles
 
-    def drop_crt_entry_zones(self, clusters, singles, pad=6.0):
-        """A CRT message already names its entry gap, so do not repeat it as a zone."""
-        bands = []
-        for ev in singles:
-            if ev.get("type") != "crt":
-                continue
-            fvg = (ev.get("rung") or {}).get("fvg")
-            if fvg:
-                bands.append((float(fvg["bot"]) - pad, float(fvg["top"]) + pad))
-        if not bands:
-            return clusters
-        kept = []
-        for cluster in clusters:
-            types = {e["type"] for e in cluster["events"]}
-            inside = all(any(lo <= float(self._event_price(e) or 0) <= hi for lo, hi in bands)
-                         for e in cluster["events"])
-            if types == {"fvg_retest"} and inside:
-                self.log("zone folded into CRT entry: %.1f-%.1f" % (cluster["low"], cluster["high"]))
-                continue
-            kept.append(cluster)
-        return kept
-
-    def drop_repeated_gap_zones(self, clusters, cooldown=45 * 60, pad=2.0):
-        """Price grinding inside one gap cluster must not ping him every cycle."""
-        last = self.store.get("gap_zone_last") or {}
-        if last.get("high") is None or (time.time() - float(last.get("ts") or 0)) >= cooldown:
-            return clusters
-        kept = []
-        for cluster in clusters:
-            if {e["type"] for e in cluster["events"]} != {"fvg_retest"}:
-                kept.append(cluster)
-                continue
-            lo, hi = float(cluster["low"]) - pad, float(cluster["high"]) + pad
-            if lo <= float(last["high"]) and hi >= float(last["low"]):
-                self.log("gap zone inside the last one, held: %.1f-%.1f" % (cluster["low"], cluster["high"]))
-                continue
-            kept.append(cluster)
-        return kept
-
     def warn_stress(self, snap):
         """Say the feed is out of step once per episode, not every cycle."""
         if self.store.get("stress_active"):
@@ -665,9 +669,7 @@ class GoldBot:
         events = alerts_mod.detect(self.store, snap["bundle"], snap["lvl"], self.cfg,
                                    snap["price_his"], snap["pos"],
                                    offset=snap.get("offset") or 0.0)
-        events.extend(self.fvg_events(snap))
         events.extend(self.crt_events(snap))
-        events.extend(self.fvg_retest_events(snap))
         events.extend(self.asia_events(snap))
         if not snap["bundle"].get("_stressed") and self.store.get("stress_active"):
             self.store.set("stress_active", False)   # feed is back in step, next episode warns again
@@ -692,8 +694,6 @@ class GoldBot:
         today = self.store.get("today_events", []) or []
         clusters, singles = self.group_events(events)
 
-        clusters = self.drop_crt_entry_zones(clusters, singles)
-        clusters = self.drop_repeated_gap_zones(clusters)
         messages = []
         viewer_text = {}   # the version a viewer gets, where his position is in the text
         held = []          # missed or gone entries: logged and kept for /why, never pushed
@@ -708,40 +708,11 @@ class GoldBot:
                     # counted until he states the exact stop rule.
                     sweep = crt_mod.sweep_extreme(ev["rung"])
                     held.append(("stop_inside_sweep",
-                                 "CRT %s %s | entry %s stop %s sweep %s gap %s" % (
+                                 "CRT %s %s | stop %s sweep %s gap %s" % (
                                      ev["rung"]["htf"], ev["rung"].get("direction"),
-                                     text_ar.p(crt_mod.entry_price(ev["rung"], snap["price_his"])),
                                      text_ar.p(ev["rung"].get("stop")), text_ar.p(sweep),
                                      text_ar.p(abs(float(ev["rung"]["stop"]) - float(sweep)))),
                                  body, full, [ev["key"]]))
-                    continue
-                entry = crt_mod.entry_price(ev["rung"], snap["price_his"])
-                if not crt_mod.entry_side_ok(ev["rung"].get("direction"), entry,
-                                             ev["rung"].get("stop")):
-                    # the named entry sits at or past its own stop: the feed's
-                    # close gap put it there. Counted in the held log, never sent.
-                    held.append(("entry_beyond_stop",
-                                 "CRT %s %s | entry %s stop %s gap %s" % (
-                                     ev["rung"]["htf"], ev["rung"].get("direction"),
-                                     text_ar.p(entry), text_ar.p(ev["rung"].get("stop")),
-                                     text_ar.p(abs(float(entry) - float(ev["rung"]["stop"])))),
-                                 body, full, [ev["key"]]))
-                    continue
-                if text_ar.setup_spent(ev["rung"], snap["price_his"]):
-                    held.append(("spent_setup",
-                                 "CRT %s %s" % (ev["rung"]["htf"], ev["rung"]["direction"]),
-                                 text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"]),
-                                 text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"]),
-                                 [ev["key"]]))
-                    continue
-                if text_ar.entry_left_nothing(ev["rung"].get("direction"), snap["price_his"],
-                                              ev["rung"].get("stop"), ev["rung"].get("target")):
-                    # left unmarked on purpose: a return to the entry fires fresh
-                    held.append(("entry_gone",
-                                 "CRT %s %s" % (ev["rung"]["htf"], ev["rung"]["direction"]),
-                                 text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"]),
-                                 text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"]),
-                                 [ev["key"]]))
                     continue
                 plain_body = body
                 pos = snap.get("pos") or {}
@@ -749,7 +720,7 @@ class GoldBot:
                 if pos.get("side") and rung_dir and rung_dir != pos["side"]:
                     body = text_ar.against_position(rung_dir, pos["side"]) + "\n" + body
                 self.store.set("last_crt_frame", {"frame": ev["rung"]["htf"], "ts": int(time.time())})
-                crt_line = "CRT %s (دخول %s) %s" % (ev["rung"]["htf"], ev["rung"]["ltf"], ev["rung"]["direction"])
+                crt_line = "CRT %s %s" % (ev["rung"]["htf"], ev["rung"]["direction"])
                 viewer_text[crt_line] = plain_body
                 messages.append(("crt", body, crt_line, None, full))
             elif ev["type"] in ("near_stop", "near_target", "near_trail"):
@@ -759,32 +730,11 @@ class GoldBot:
             priority = "stop" if any(e["type"] in ("near_stop", "near_target", "near_trail")
                                       for e in cluster["events"]) else "zone"
             log_line = "منطقة %.1f - %.1f (%d أحداث)" % (cluster["low"], cluster["high"], len(cluster["events"]))
-            band_low, band_high = text_ar.zone_band(cluster)
-            if priority == "zone" and (band_low is None or (band_high - band_low) <= 0):
-                # a single price is not a zone: there is no stop to place, so
-                # there is no message to send. Width is not a rule any more.
-                dropped.append(log_line)
-                continue
-            # an entry already gone is not an alert: it would read as a signal
-            # arriving late, which is the complaint we are fixing
-            hold = (text_ar.zone_hold_reason(cluster, snap["price_his"], snap["lvl"]["levels"],
-                                             snap["bundle"], snap.get("offset") or 0.0,
-                                             rungs=(snap.get("crt") or {}).get("rungs"), need_crt=True)
-                    if priority == "zone" else None)
-            tied = (text_ar.zone_crt_tie(cluster, snap["price_his"], (snap.get("crt") or {}).get("rungs"))
-                    if priority == "zone" else None)
-            if hold:
-                held.append((hold, log_line,
-                             text_ar.zone_alert(cluster, snap["price_his"],
-                                                snap["lvl"]["levels"], time.time(), rung=tied),
-                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"], rung=tied),
-                             [e["key"] for e in cluster["events"]]))
-                continue
             messages.append((priority, text_ar.zone_alert(cluster, snap["price_his"],
-                                                       snap["lvl"]["levels"], time.time(), rung=tied),
+                                                          snap["lvl"]["levels"], time.time()),
                              log_line,
                              cluster,
-                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"], rung=tied)))
+                             text_ar.zone_alert_full(cluster, snap["price_his"], snap["lvl"]["levels"])))
         # stops and targets first, then structural, then zones
         order = {"near_stop": 0, "near_target": 0, "near_trail": 0, "stop": 0, "crt": 1, "zone": 2}
         messages.sort(key=lambda item: order.get(item[0], 3))
@@ -816,9 +766,6 @@ class GoldBot:
             self.store.set("sent_log", sent_log[-30:])
             self.log("alert sent: %s" % log_line)
             sent += 1
-            if cluster and {e["type"] for e in cluster["events"]} == {"fvg_retest"}:
-                self.store.set("gap_zone_last", {"low": cluster["low"], "high": cluster["high"],
-                                                 "ts": time.time()})
         for log_line in dropped:
             self.log("dropped, one price is not a zone, no stop to place: %s" % log_line)
         for reason, log_line, text, full, keys in held:
@@ -918,26 +865,6 @@ class GoldBot:
             out.append({"type": "crt", "level": {"label": "%s نازل %s" % (rung["htf"], rung["ltf"]),
                                                  "price": rung["crh"] if rung["sweep_side"] == "high" else rung["crl"]},
                         "rung": rung, "key": key})
-        return out
-
-    def fvg_retest_events(self, snap):
-        """Price coming back to an unfilled gap on an entry frame."""
-        out = []
-        band = float(self.cfg["approach_points"])
-        price = snap["price_his"]
-        for tf in ("15m", "5m"):
-            for gap in levels_mod.find_fvgs(feed.closed_bars(snap["bundle"], tf), max_age=90,
-                                            min_gap=levels_mod.MIN_GAP_POINTS, keep=6):
-                top = gap["top"] + snap["offset"]
-                bot_edge = gap["bot"] + snap["offset"]
-                if bot_edge - band <= price <= top + band:
-                    key = "fvgretest|%s|%d" % (tf, int(gap["born"]))
-                    if self.store.alert_seen(key, 12 * 3600):
-                        continue
-                    out.append({"type": "fvg_retest", "key": key,
-                                "level": {"label": "فجوة على %s" % tf, "price": (top + bot_edge) / 2.0,
-                                          "top": top, "bot": bot_edge, "tf": tf,
-                                          "up": gap["kind"] == "fvg_up"}})
         return out
 
     def asia_events(self, snap):
