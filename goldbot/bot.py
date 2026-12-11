@@ -768,14 +768,22 @@ class GoldBot:
             sent += 1
         for log_line in dropped:
             self.log("dropped, one price is not a zone, no stop to place: %s" % log_line)
+        logged_holds = list(self.store.get("hold_logged") or [])
         for reason, log_line, text, full, keys in held:
-            self.log("held, entry already gone (%s): %s" % (reason, log_line))
+            self.log("held (%s): %s" % (reason, log_line))
             self.store.set("last_why", {"ts": time.time(), "text": full, "held": reason})
             self.store.set("last_why_pub", {"ts": time.time(), "text": full, "held": reason})
+            # one line per held rung, not one per cycle: the same hold repeats
+            # every five minutes and used to bury the rest of missed_log
+            hold_key = "%s|%s" % (reason, log_line)
+            if hold_key in logged_holds:
+                continue
+            logged_holds.append(hold_key)
             missed = self.store.get("missed_log") or []
             missed.append({"ts": int(time.time()), "reason": reason, "line": log_line,
                            "text": text})
             self.store.set("missed_log", missed[-30:])
+        self.store.set("hold_logged", logged_holds[-60:])
         self.store.set("today_events", today[-30:])
         return sent
 

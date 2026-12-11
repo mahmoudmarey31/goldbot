@@ -26,6 +26,13 @@ CRT_FRAMES = ("1w", "1d", "4h", "1h")
 # and the swept-both rule stay strict.
 CRT_CLOSE_SLACK = 1.5
 
+# The stop goes just beyond the wick that made the setup, one point clear of it.
+# This is the PARENT'S reading (11 Dec 19:15), not his rule: he has not said
+# where his stop sits, and holding every setup until he does is worse than a
+# stated, correctable choice. It replaces the CRL/CRH placement, which sat inside
+# the very sweep that created the setup.
+STOP_BEYOND_WICK = 1.0
+
 
 def close_inside(close, crl, crh, slack=CRT_CLOSE_SLACK):
     """His close-back-inside test, with the measured feed gap allowed for."""
@@ -253,11 +260,11 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     if done:
         if swept_high:  # swept the high and closed back under: short
             state["direction"] = "short"
-            state["stop"] = crh
+            state["stop"] = candle2[2] + STOP_BEYOND_WICK
             state["target"] = crl
         else:
             state["direction"] = "long"
-            state["stop"] = crl
+            state["stop"] = candle2[3] - STOP_BEYOND_WICK
             state["target"] = crh
     return state
 

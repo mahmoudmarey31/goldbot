@@ -562,7 +562,10 @@ def rung_line(rung, price_his=None):
     level = rung.get("crh") if high else rung.get("crl")
     extreme = rung.get("candle2_high") if high else rung.get("candle2_low")
     edge = "CRH" if high else "CRL"
-    stop_edge = "CRL" if direction == "long" else "CRH"
+    # the stop sits beyond the wick, not on the range edge (the parent's reading)
+    from .crt import STOP_BEYOND_WICK
+    stop_edge = "بعد %s السحب بـ %s نقطة" % (
+        "قاع" if direction == "long" else "قمة", p(STOP_BEYOND_WICK))
     # the reward is what is left from where price is now, the number he can act
     # on. Without a price the line states the structure and no reward at all.
     reward = None if price_his is None else abs(float(rung["target"]) - float(price_his))
@@ -617,10 +620,9 @@ def crt_alert_full(rung, levels=None):
     rows = [dir_line(direction, "CRT %s" % rung.get("htf")),
             "الكاندل التانية سحبت %s %s ورجعت جوه الرينج بجسمها كله." % (
                 "فوق" if high else "تحت", p(rung.get("crh") if high else rung.get("crl"))),
-            "الستوب %s (%s بتاع الرينج) والهدف %s (الضفة التانية)، يعني المكافأة %s نقطة من الستوب للهدف." % (
-                p(rung.get("stop")), "CRL" if direction == "long" else "CRH",
-                p(rung.get("target")),
-                p(abs(float(rung["target"]) - float(rung["stop"]))))]
+            "الستوب %s (بعد %s السحب بنقطة) والهدف %s (الضفة التانية)." % (
+                p(rung.get("stop")), "قاع" if direction == "long" else "قمة",
+                p(rung.get("target")))]
     if not stop_beyond_sweep(rung):
         rows.append("الستوب لسه جوه السحب، فمش هعتبره ضرب ستوب غير لما السعر يعدي %s."
                     % p(rung.get("candle2_low") if high else rung.get("candle2_high")))

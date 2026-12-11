@@ -260,7 +260,7 @@ def test_morning_plan_states_the_side_up_front():
     lines = text.splitlines()
     assert lines[0].startswith("خطة النهارده"), lines[0]
     assert lines[1].startswith("CRT 4h: بيع"), lines[:4]
-    assert "ستوب 3844.00 (CRH)" in lines[2], lines[:4]
+    assert "ستوب 3844.00 (بعد قمة السحب" in lines[2], lines[:4]
     # a day with nothing to trade still says so in the same place
     text = text_ar.plan_text(cfg, tz, quote, 3824.8, levels, lvl_data, {}, None, None,
                              crt_data={"rungs": []}, asia=None,
@@ -298,7 +298,7 @@ def test_a_crt_signal_names_its_stop_and_its_own_target_only():
     text = text_ar.crt_alert(rung, levels)
     assert text.splitlines()[0] == \
         "CRT 4h: شرا | المستوى 3795.40 (CRL) | سحب تحت لـ 3790.00 | الجسم رجع جوه", text
-    assert "ستوب 3795.40 (CRL)" in text, text
+    assert "ستوب 3795.40 (بعد قاع السحب" in text, text
     assert "هدف 3844.00 (الضفة التانية)" in text, text
     assert "3849.30" not in text and "3861.00" not in text, text
     assert len(text.splitlines()) == 2, text
@@ -429,7 +429,7 @@ def test_the_crt_fires_when_candle_two_closes_not_a_candle_later():
     bundle = {"1h": [c1, c2, forming3], "5m": [], "_now": now}
     rung = crt.analyse(bundle)["rungs"][0]
     assert rung["complete"] is True, rung                 # no waiting for candle three
-    assert rung["direction"] == "short" and rung["stop"] == 3800.0, rung
+    assert rung["direction"] == "short" and round(rung["stop"], 2) == 3807.0, rung
     assert rung["candle2_ts"] == c2[0], rung
     # and it still holds if the forming candle has not printed yet
     bundle2 = {"1h": [c1, c2], "5m": [], "_now": now}
@@ -569,7 +569,7 @@ def test_a_crt_alert_names_no_entry_at_all():
     text = text_ar.crt_alert(rung, None, None, 3798.0)
     assert "دخول" not in text and "فجوة" not in text and "افتتاح" not in text, text
     assert "المستوى 3804.63 (CRH)" in text and "سحب فوق لـ 3808.10" in text, text
-    assert "ستوب 3804.63 (CRH)" in text and "هدف 3776.54" in text, text
+    assert "ستوب 3804.63 (بعد قمة السحب" in text and "هدف 3776.54" in text, text
     assert "مكافأة 21.46 نقطة" in text, text        # from the price, not the stop
     assert len(text.splitlines()) == 2, text
 
@@ -738,7 +738,9 @@ def test_the_same_closed_bars_give_the_same_levels_minutes_apart():
         rung = [r for r in crt.analyse(bundle)["rungs"] if r["htf"] == "4h"][0]
         seen.append((rung["crh"], rung["crl"], rung["stop"], rung["target"]))
     assert seen[0] == seen[1] == seen[2], seen
-    assert seen[0] == (3815.0, 3795.0, 3795.0, 3815.0), seen[0]
+    # the stop sits a point beyond the swept wick, and it does not move with the
+    # clock: the same closed bars give the same numbers minutes apart
+    assert seen[0] == (3815.0, 3795.0, 3791.0, 3815.0), seen[0]
 
 
 def test_a_twelve_data_bar_is_never_shifted_by_the_live_quote():
@@ -1300,8 +1302,8 @@ def test_the_plan_lists_every_frame_with_its_own_stop_and_target():
                              crt_data={"rungs": [four, hour]}, asia=None,
                              verdict={"state": "aligned", "setups": [four, hour]})
     assert "CRT 4h: بيع" in text and "CRT 1h: شرا" in text, text
-    assert "ستوب 3844.00 (CRH)" in text, text          # the short frame's own stop
-    assert "ستوب 3760.00 (CRL)" in text, text          # the long frame's own stop
+    assert "ستوب 3844.00 (بعد قمة السحب" in text, text   # the short frame's own stop
+    assert "ستوب 3760.00 (بعد قاع السحب" in text, text   # the long frame's own stop
     assert "هدف 3795.40" in text and "هدف 3810.00" in text, text
     assert "هدف ٢" not in text and "هدف 2" not in text, text
     assert "دخول" not in text, text                    # no entry anywhere in the plan
@@ -1326,9 +1328,7 @@ def test_a_wide_range_does_not_hide_the_frame_inside_it():
     v = crt.verdict(data, None, 3850.0, False)
     # named either way: a rung whose stop sits inside its own wick is held
     # rather than reported as a setup, and this 4h stop is at the CRL
-    named = [r["htf"] for r in (v.get("setups") or [])] + [r["htf"] for r in (v.get("held") or [])]
-    assert named == ["4h"], v
-    assert v["reason"] == "stop_not_confirmed", v
+    assert v["state"] == "aligned" and [r["htf"] for r in v["setups"]] == ["4h"], v
 
 
 def test_a_dead_feed_serves_the_cache_marked_out_of_step_instead_of_dying():
@@ -1534,7 +1534,8 @@ def test_his_own_0200_candle_is_a_crt_long_after_the_measured_feed_gap():
     assert rung["swept_low"] is True and rung["swept_high"] is False
     assert rung["opened_inside"] is True
     assert rung["body_inside"] is True and rung["complete"] is True, rung
-    assert rung["direction"] == "long" and rung["stop"] == 3663.43 and rung["target"] == 3688.45
+    assert rung["direction"] == "long" and rung["target"] == 3688.45, rung
+    assert round(rung["stop"], 2) == 3660.89, rung        # one point under the 3661.89 wick
 
     # the slack is the close test only: a sweep that does not clear the edge
     # still is not a sweep, and a close past the slack is still outside
@@ -1557,8 +1558,10 @@ def test_the_stop_line_carries_no_distance_at_all():
             "candle2_low": 3654.32, "candle2_high": 3672.21}
     text = text_ar.crt_alert(rung)
     stop_part = [l for l in text.splitlines() if "ستوب" in l][0].split("|")[0]
-    assert "نقطة" not in stop_part, stop_part
+    # the stop line names the level and the buffer it sits at, never a distance
+    # from an entry the bot does not name
     assert "3663.43" in stop_part, stop_part
+    assert "0.00" not in stop_part and "-" not in stop_part, stop_part
 
 
 def test_a_crt_whose_stop_sits_inside_its_own_sweep_is_held():
@@ -1570,14 +1573,13 @@ def test_a_crt_whose_stop_sits_inside_its_own_sweep_is_held():
     c2 = (1796940000, 3663.90, 3672.21, 3661.89, 3662.22, 0.0)
     rung = crt._rung_state([c1, c2], [], None)
     assert rung["complete"] is True
-    assert crt.stop_beyond_sweep(rung) is False
+    assert round(rung["stop"], 2) == 3660.89      # a point under the wick
+    assert crt.stop_beyond_sweep(rung) is True    # and therefore never inside it
     assert crt.sweep_extreme(rung) == 3661.89
-    # a stop under the wick clears it, and the mirrored short behaves the same
-    assert crt.stop_beyond_sweep(dict(rung, stop=3661.50)) is True
-    short = dict(rung, direction="short", sweep_side="high", stop=3672.21,
+    # the mirrored short puts its stop a point over the wick
+    short = dict(rung, direction="short", sweep_side="high", stop=3673.21,
                  candle2_high=3672.21, candle2_low=3661.89)
-    assert crt.stop_beyond_sweep(short) is False
-    assert crt.stop_beyond_sweep(dict(short, stop=3673.00)) is True
+    assert crt.stop_beyond_sweep(short) is True
 
 
 
@@ -1589,22 +1591,14 @@ def test_a_rung_whose_stop_is_inside_its_sweep_reads_held_not_dead():
     rung = crt._rung_state([c1, c2], [], None)
     rung["htf"], rung["ltf"] = "1h", "5m"
     data = {"rungs": [rung]}
-    # the CRL stop is at 3663.43 but the wick went to 3661.89: not dead yet
+    # with the stop a point under the wick there is nothing left to hold: the
+    # rung is a plain setup until price clears 3660.89
     verdict = crt.verdict(data, None, 3663.40, False, None)
-    assert verdict["state"] == "wait" and verdict["reason"] == "stop_not_confirmed", verdict
-    verdict = crt.verdict(data, None, 3661.89, False, None)
-    assert verdict["reason"] == "stop_not_confirmed", verdict
-    side, why = text_ar.verdict_direction(verdict, data, 3661.89)
-    assert side == "long" and "3661.89" in why and "3663.43" in why, (side, why)
-    block = "\n".join(text_ar.verdict_block(verdict, data, None))
-    assert "مش مؤكد" in block and "3661.89" in block, block
-    # only a price past the wick ends it
-    dead = crt.verdict(data, None, 3661.80, False, None)
+    assert verdict["state"] == "aligned" and verdict["setups"], verdict
+    ok = crt.verdict(data, None, 3661.89, False, None)
+    assert ok["state"] == "aligned", ok                     # the wick itself is not a stop-out
+    dead = crt.verdict(data, None, 3660.80, False, None)
     assert dead["state"] == "stay_out" and dead["reason"] == "setup_dead", dead
-    # a stop that clears the wick is untouched: still a plain aligned setup
-    clean = dict(rung, stop=3661.50)
-    ok = crt.verdict({"rungs": [clean]}, None, 3661.89, False, None)
-    assert ok["state"] == "aligned" and ok["setups"], ok
 
 
 
