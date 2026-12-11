@@ -225,8 +225,18 @@ def audit_report(bot, store):
                           "swept_both": h > crh and l < crl,
                           "close_inside": crt_mod.close_inside(c, crl, crh)})
         frames[htf] = {"crt_frame": htf in crt_mod.CRT_FRAMES, "pairs": pairs}
+    # what the bar guard did with each rung: a refused frame is dropped from the
+    # verdict, the plan, the alerts and the chart, so this is where to see why
+    rungs = []
+    for rung in crt_mod.analyse(bundle).get("rungs", []):
+        rungs.append({"htf": rung.get("htf"), "ltf": rung.get("ltf"),
+                      "complete": rung.get("complete"),
+                      "direction": rung.get("direction"),
+                      "refused": rung.get("refused")})
+
     return {"ok": True, "offset": off, "sent_log": store.get("sent_log") or [],
-            "missed_log": store.get("missed_log") or [], "frames": frames}
+            "missed_log": store.get("missed_log") or [], "frames": frames,
+            "rungs": rungs}
 
 
 def make_handler(bot, store, sync, blob):
