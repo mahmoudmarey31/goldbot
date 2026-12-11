@@ -2012,3 +2012,15 @@ def test_no_class_attribute_is_read_without_self_inside_a_method():
                 continue
             raise AssertionError("%s is read without self. at %r" % (
                 name, src[max(0, m.start() - 40):m.start() + 40]))
+
+
+def test_both_zone_alerts_carry_the_side_his_rule_gives_them():
+    """His rule, 11 Dec 23:36: a zone above the price is بيع, below is شرا."""
+    from goldbot import text_ar as t
+
+    assert t.zone_side(3760.0, 3753.0, 3725.0) == "بيع"
+    assert t.zone_side(3699.0, 3690.0, 3725.0) == "شرا"
+    assert t.zone_approach_line("FVG", 3753.56, "بيع") == (
+        "السعر رايح لمنطقه FVG عند 3753.56\nالاتجاه : بيع")
+    assert t.zone_rejection_text("FVG", [3683.55, 3641.27], "بيع") == (
+        "حصل رفض من FVG\nالاتجاه : بيع\nاهدافك\n3683.55\n3641.27")

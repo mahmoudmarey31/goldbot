@@ -957,7 +957,9 @@ class GoldBot:
             for kind, edge, bot, top, born in found:
                 first = bot if bot > price else top          # the edge price meets first
                 if abs(first - price) <= band:
-                    out.append((text_ar.zone_approach_line(text_ar.ZONE_WORD[kind], first),
+                    out.append((text_ar.zone_approach_line(
+                                    text_ar.ZONE_WORD[kind], first,
+                                    text_ar.zone_side(top, bot, price)),
                                 "zone near %s %s %s" % (kind, tf, text_ar.p(first)),
                                 "zappro|%s|%s|%d" % (kind, tf, int(born)), tf, first))
                 if not (bar[2] >= bot and bar[3] <= top):
@@ -971,7 +973,9 @@ class GoldBot:
                     # it stays silent rather than printing swing highs under
                     # his word اهدافك (the 23:35 message did exactly that)
                     continue
-                out.append((text_ar.zone_rejection_text(text_ar.ZONE_WORD[kind], tgts),
+                out.append((text_ar.zone_rejection_text(
+                                text_ar.ZONE_WORD[kind], tgts,
+                                text_ar.zone_side(top, bot, price)),
                             "zone rejected %s %s" % (kind, tf),
                             "zrej|%s|%s|%d" % (kind, tf, int(bar[0])), tf, None))
         asia = snap.get("asia") or {}

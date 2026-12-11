@@ -631,20 +631,33 @@ def frame_label(htf):
     return FRAME_LABEL.get(htf, (htf or "").upper())
 
 
-def zone_approach_line(kind_word, price):
-    """His line, 11 Dec 21:07: the price is on its way to a zone.
+def zone_side(zone_top, zone_bottom, price):
+    """The side a zone carries, his rule 11 Dec 23:36.
 
-    One line, the zone type where he put it and the price where x is. No stop, no
-    reward, no direction.
+    A zone above the price is a بيع zone, because a rejection there sells; a
+    zone below the price is a شرا zone. The side follows the zone's position
+    against the price, so it only changes when price trades through the zone.
     """
-    return "السعر رايح لمنطقه %s عند %s" % (kind_word, p(price))
+    if zone_bottom is not None and float(zone_bottom) > float(price):
+        return "بيع"
+    if zone_top is not None and float(zone_top) < float(price):
+        return "شرا"
+    return None
+
+
+def zone_approach_line(kind_word, price, side=None):
+    """His line, 11 Dec: the price is on its way to a zone, and the side it carries."""
+    rows = ["السعر رايح لمنطقه %s عند %s" % (kind_word, p(price))]
+    if side:
+        rows.append("الاتجاه : %s" % side)
+    return "\n".join(rows)
 
 
 # his zone words, 11 Dec 21:10: FVG, OB, RB, and the Asia sweep on its own
 ZONE_WORD = {"fvg": "FVG", "ob": "OB", "rb": "RB", "asia": "liquidity sweep (Asia)"}
 
 
-def zone_rejection_text(kind_word, targets=None):
+def zone_rejection_text(kind_word, targets=None, side=None):
     """His rejection alert, corrected 11 Dec 21:13: the one zone that was rejected.
 
     حصل رفض من FVG
@@ -655,7 +668,10 @@ def zone_rejection_text(kind_word, targets=None):
 
     Price is at one zone, not three, so the line names the single real type.
     """
-    rows = ["حصل رفض من %s" % kind_word, "اهدافك"]
+    rows = ["حصل رفض من %s" % kind_word]
+    if side:
+        rows.append("الاتجاه : %s" % side)
+    rows.append("اهدافك")
     for x in (targets or [])[:3]:
         rows.append(p(x))
     return "\n".join(rows)
