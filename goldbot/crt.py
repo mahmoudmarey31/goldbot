@@ -156,6 +156,34 @@ def sweep_extreme(rung):
     return rung.get("candle2_high")
 
 
+def effective_stop(rung):
+    """The price that actually kills the rung.
+
+    When the stop the rung carries sits inside candle two's own wick, the wick
+    extreme is the level that matters: his 03:15 call is that price never hit
+    that stop. The stop itself is left alone; only the level used to judge the
+    setup moves, so the rung reads held, not dead.
+    """
+    if not rung:
+        return None
+    if stop_beyond_sweep(rung):
+        return rung.get("stop")
+    return sweep_extreme(rung)
+
+
+def stop_intact_at(rung, price, level):
+    """Whether price is still on the safe side of that level.
+
+    Touching the level is not clearing it: the wick extreme is a level price has
+    already been to, so only a price strictly beyond it ends the setup.
+    """
+    if not rung or level is None or price is None:
+        return True
+    if rung.get("direction") == "long":
+        return float(price) >= float(level)
+    return float(price) <= float(level)
+
+
 def entry_price(rung, price_his=None):
     """The price the alert names as the entry, or None when it names none.
 
@@ -326,7 +354,11 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
     if news_blackout:
         return {"state": "stay_out", "reason": "blackout"}
     done = [r for r in crt.get("rungs", []) if r.get("complete")]
-    alive = [r for r in done if stop_intact(r, price)]
+    # a rung whose stop sits inside its own sweep is held, not stopped: it dies
+    # only when price clears the wick, never the CRL the stop came from
+    alive = [r for r in done if stop_intact_at(r, price, effective_stop(r))]
+    confirmed = [r for r in alive if stop_beyond_sweep(r)]
+    unconfirmed = [r for r in alive if not stop_beyond_sweep(r)]
     if done and not alive:
         return {"state": "stay_out", "reason": "setup_dead"}
     if pos:
@@ -336,8 +368,11 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
             return {"state": "turned", "reason": "crt_against_position", "setups": against,
                     "pos_side": side}
         return {"state": "wait", "reason": "in_trade"}
-    if alive:
-        return {"state": "aligned", "reason": "crt", "setups": alive}
+    if confirmed:
+        return {"state": "aligned", "reason": "crt", "setups": confirmed}
+    if unconfirmed:
+        return {"state": "wait", "reason": "stop_not_confirmed",
+                "rung": unconfirmed[0], "held": unconfirmed}
     pending = [r for r in crt.get("rungs", []) if r["sweep_side"] and not r["complete"]]
     # candle two that is still open, on every frame that has one: this is the
     # candle he is watching while the bot waits for the close.

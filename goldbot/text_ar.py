@@ -243,6 +243,12 @@ def verdict_direction(verdict, crt_data=None, price_his=None):
     if state == "wait":
         if verdict.get("reason") == "in_trade":
             return None, "عندك صفقة مفتوحة"
+        if verdict.get("reason") == "stop_not_confirmed":
+            held = verdict.get("held") or [verdict.get("rung") or {}]
+            rung = held[0]
+            extreme = rung.get("candle2_low") if rung.get("sweep_side") == "low" else rung.get("candle2_high")
+            return rung.get("direction"), "الستوب مش مؤكد: السحب لـ %s والستوب %s جوه السحب" % (
+                p(extreme), p(rung.get("stop")))
         lives = [r for r in (verdict.get("live") or []) if not r.get("swept_both")]
         sides = []
         for live in lives:
@@ -623,6 +629,13 @@ def verdict_block(verdict, crt_data, asia):
     elif state == "wait":
         if verdict.get("reason") == "in_trade":
             rows.append("الحكم: عندك صفقة مفتوحة، مفيش دخول جديد غير لما تقفلها.")
+        elif verdict.get("reason") == "stop_not_confirmed":
+            for rung in verdict.get("held") or [verdict.get("rung") or {}]:
+                extreme = rung.get("candle2_low") if rung.get("sweep_side") == "low" else rung.get("candle2_high")
+                rows.append("الحكم: استنى. CRT %s %s لسه قايم بس الستوب مش مؤكد: الكاندل سحبت لـ %s والستوب %s جوه السحب." % (
+                    rung.get("htf"), side_word(rung.get("direction")), p(extreme), p(rung.get("stop"))))
+                rows.append("مش هعتبره ضرب ستوب غير لما السعر يعدي %s. الدخول من افتتاح الكاندل ٣ والهدف %s." % (
+                    p(extreme), p(rung.get("target"))))
         else:
             line = live_line(verdict)
             rung = verdict.get("rung") or {}
@@ -660,9 +673,11 @@ def crt_lines(crt_data):
     rows = []
     for rung in crt_data.get("rungs", []):
         if rung["complete"]:
-            rows.append("%s نازل %s: سحب %s ورجع جوه، اتجاه %s" % (
+            from .crt import stop_beyond_sweep
+            tail = "" if stop_beyond_sweep(rung) else "، والستوب مش مؤكد (جوه السحب)"
+            rows.append("%s نازل %s: سحب %s ورجع جوه، اتجاه %s%s" % (
                 rung["htf"], rung["ltf"], "فوق" if rung["sweep_side"] == "high" else "تحت",
-                side_word(rung["direction"])))
+                side_word(rung["direction"]), tail))
         elif rung["sweep_side"]:
             rows.append("%s نازل %s: الكاندل التانية سحبت %s ولسه مفتوحة" % (
                 rung["htf"], rung["ltf"], "فوق" if rung["sweep_side"] == "high" else "تحت"))

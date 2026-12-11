@@ -1683,7 +1683,12 @@ def test_a_wide_range_does_not_hide_the_frame_inside_it():
     assert rung["complete"] and rung["direction"] == "long", rung
     assert rung["range"] > 120.0, rung                  # a wide range is context, not a veto
     v = crt.verdict(data, None, 3850.0, False)
-    assert [r["htf"] for r in v["setups"]] == ["4h"], v
+    # named either way: since 03:15 a rung whose stop sits inside its own wick
+    # is held rather than reported as a setup, and this 4h stop is at the CRL
+    # with the wick 20 points past it
+    named = [r["htf"] for r in (v.get("setups") or [])] + [r["htf"] for r in (v.get("held") or [])]
+    assert named == ["4h"], v
+    assert v["reason"] == "stop_not_confirmed", v
 
 
 def test_a_dead_feed_serves_the_cache_marked_out_of_step_instead_of_dying():
@@ -1964,6 +1969,52 @@ def test_a_crt_whose_stop_sits_inside_its_own_sweep_is_held():
                  candle2_high=3672.21, candle2_low=3661.89)
     assert crt.stop_beyond_sweep(short) is False
     assert crt.stop_beyond_sweep(dict(short, stop=3673.00)) is True
+
+
+
+def test_a_rung_whose_stop_is_inside_its_sweep_reads_held_not_dead():
+    from goldbot import crt, text_ar
+
+    c1 = (1796936400, 3682.51, 3688.45, 3663.43, 3663.62, 0.0)
+    c2 = (1796940000, 3663.90, 3672.21, 3661.89, 3662.22, 0.0)
+    rung = crt._rung_state([c1, c2], [], None)
+    rung["htf"], rung["ltf"] = "1h", "5m"
+    data = {"rungs": [rung]}
+    # the CRL stop is at 3663.43 but the wick went to 3661.89: not dead yet
+    verdict = crt.verdict(data, None, 3663.40, False, None)
+    assert verdict["state"] == "wait" and verdict["reason"] == "stop_not_confirmed", verdict
+    verdict = crt.verdict(data, None, 3661.89, False, None)
+    assert verdict["reason"] == "stop_not_confirmed", verdict
+    side, why = text_ar.verdict_direction(verdict, data, 3661.89)
+    assert side == "long" and "3661.89" in why and "3663.43" in why, (side, why)
+    block = "\n".join(text_ar.verdict_block(verdict, data, None))
+    assert "مش مؤكد" in block and "3661.89" in block, block
+    # only a price past the wick ends it
+    dead = crt.verdict(data, None, 3661.80, False, None)
+    assert dead["state"] == "stay_out" and dead["reason"] == "setup_dead", dead
+    # a stop that clears the wick is untouched: still a plain aligned setup
+    clean = dict(rung, stop=3661.50)
+    ok = crt.verdict({"rungs": [clean]}, None, 3661.89, False, None)
+    assert ok["state"] == "aligned" and ok["setups"], ok
+
+
+
+def test_every_crt_is_held_while_the_stop_rule_is_open():
+    """His stop at CRH/CRL always sits inside the wick that made the setup.
+
+    Until he states where the stop really goes, this guard suppresses every CRT
+    rather than sending one whose stop the wick has already taken. The count is
+    in missed_log, so the cost of the open rule is visible.
+    """
+    from goldbot import crt
+    long_rung = {"htf": "1h", "sweep_side": "low", "direction": "long", "stop": 3663.43,
+                 "candle2_low": 3661.89, "candle2_high": 3672.21}
+    short_rung = {"htf": "4h", "sweep_side": "high", "direction": "short", "stop": 3672.21,
+                  "candle2_low": 3661.89, "candle2_high": 3672.60}
+    assert crt.stop_beyond_sweep(long_rung) is False
+    assert crt.stop_beyond_sweep(short_rung) is False
+    assert crt.effective_stop(long_rung) == 3661.89
+    assert crt.effective_stop(short_rung) == 3672.60
 
 
 
