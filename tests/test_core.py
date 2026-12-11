@@ -2212,3 +2212,32 @@ def test_a_rejection_target_comes_from_the_structure_after_the_zone():
     assert tgts == sorted(tgts, reverse=True), tgts
     # a zone with no swing low after it prints no numbers at all
     assert z.swing_lows_after(bars, 6 * step, 3590) == []
+
+
+def test_the_market_shut_is_read_from_the_feed_not_a_calendar():
+    """His rule, 12 Dec 00:42: stale bars and a frozen price mean the market is shut."""
+    from goldbot import bot as bot_mod
+
+    class S(dict):
+        def get(self, k, d=None):
+            return dict.get(self, k, d)
+
+        def set(self, k, v):
+            self[k] = v
+
+    class B:
+        market_shut = bot_mod.GoldBot.market_shut
+        cfg = {"alert_interval_minutes": 5}
+        store = S()
+
+    b = B()
+    now = 1_000_000.0
+    fresh = {"_now": now, "5m": [(now - 300, 1, 2, 1, 2, 0)], "1h": [(now - 3600, 1, 2, 1, 2, 0)]}
+    assert b.market_shut(fresh, 3720.0) is False
+    stale = {"_now": now, "5m": [(now - 7200, 1, 2, 1, 2, 0)], "1h": [(now - 7200, 1, 2, 1, 2, 0)]}
+    b.store["last_tick"] = {"ts": int(now - 600), "price": 3720.0}
+    assert b.market_shut(stale, 3720.0) is True
+    b.store["last_tick"] = {"ts": int(now - 600), "price": 3711.0}
+    assert b.market_shut(stale, 3720.0) is False
+    b.store["last_tick"] = {"ts": int(now - 30), "price": 3720.0}
+    assert b.market_shut(stale, 3720.0) is False

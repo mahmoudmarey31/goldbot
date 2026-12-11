@@ -647,6 +647,36 @@ class GoldBot:
         self.store.set("stress_active", True)
         return True
 
+    # his rule, 12 Dec 00:42: no alert of any kind while the market is closed.
+    # A few minutes past the frame interval with the price unmoved across a
+    # whole cycle means the feed is showing a shut market, not a quiet one.
+    MARKET_SHUT_GRACE_S = 300
+
+    def market_shut(self, bundle, price):
+        """True when the feed shows a closed market: stale bars and a frozen price.
+
+        Nothing is queued and nothing is marked while it holds, so the first
+        real setup after the reopen speaks fresh.
+        """
+        now = float(bundle.get("_now") or time.time())
+        newest = 0.0
+        for tf in ("5m", "15m", "1h"):
+            bars = bundle.get(tf) or []
+            if bars:
+                newest = max(newest, float(bars[-1][0]) + float(feed.TF_SECONDS[tf]))
+        if not newest or (now - newest) <= self.MARKET_SHUT_GRACE_S:
+            self.store.set("last_tick", {"ts": int(now), "price": price})
+            return False
+        prev = self.store.get("last_tick") or {}
+        cycle_s = float(self.cfg.get("alert_interval_minutes") or 5) * 60.0
+        old_enough = (now - float(prev.get("ts") or 0)) >= cycle_s * 0.8
+        frozen = (prev.get("price") is not None and price is not None
+                  and abs(float(price) - float(prev["price"])) < 0.01)
+        self.store.set("last_tick", {"ts": int(now), "price": price})
+        if frozen and old_enough:
+            return True
+        return False
+
     def alerts_check(self, max_messages=2):
         """One alert cycle. Events in the same zone become one message."""
         if self.pushes_gated():
@@ -665,6 +695,16 @@ class GoldBot:
             return []
         self.trail_stop(snap)
         self.auto_close_check(snap)
+        if self.market_shut(snap["bundle"], snap.get("price_his")):
+            # nothing is built, so nothing is marked and nothing queues: the
+            # first setup after the reopen speaks fresh
+            if not self.store.get("shut_logged"):
+                self.log("market shut: alerts silent until the feed moves again")
+                self.store.set("shut_logged", True)
+            return 0
+        if self.store.get("shut_logged"):
+            self.store.set("shut_logged", False)
+            self.log("market moving again: alerts back on")
         snap["pos"] = self.store.get("position")
         events = alerts_mod.detect(self.store, snap["bundle"], snap["lvl"], self.cfg,
                                    snap["price_his"], snap["pos"],
@@ -768,6 +808,7 @@ class GoldBot:
             if ev["key"] in held_keys:
                 continue                   # left unmarked: valid again = new alert
             self.store.alert_mark(ev["key"])
+        self._flush_state()
         for kind, text, log_line, cluster, full in messages:
             if sent >= max_messages:
                 self.log("alert withheld by cap: %s" % log_line)
@@ -775,6 +816,7 @@ class GoldBot:
             self.send_text(text)
             if kind == "zone2" and (cluster or {}).get("key"):
                 self.store.alert_mark(cluster["key"])
+                self._flush_state()
             self.store.set("last_why", {"ts": time.time(), "text": full})
             if kind not in ("near_stop", "near_target", "near_trail"):
                 # his position stays out of what a viewer receives or can ask for
