@@ -392,7 +392,10 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
                if r.get("sweep_side") and not r.get("complete") and not r.get("refused")]
     # candle two that is still open, on every frame that has one: this is the
     # candle he is watching while the bot waits for the close.
-    live = [r for r in crt.get("rungs", []) if (r.get("live") or {}).get("sweep_side")]
+    # the partial bar itself, not the rung that holds it: the words quote its
+    # high, low and body, which only the live dict carries
+    live = [dict(r["live"], htf=r.get("htf"), ltf=r.get("ltf"))
+            for r in crt.get("rungs", []) if (r.get("live") or {}).get("sweep_side")]
     if pending or live:
         return {"state": "wait", "reason": "candle_two_open",
                 "rung": pending[0] if pending else None, "live": live}

@@ -1720,6 +1720,21 @@ def test_a_daily_bar_stamped_at_a_different_session_hour_is_not_refused():
     assert crt.bar_fault([lying], hours, 86400, 3600) is not None
 
 
+def test_an_open_candle_two_is_described_from_its_own_partial_bar():
+    from goldbot import crt, text_ar
+    step = 3600
+    now = 1_800_000_000.0
+    c0 = (now - 3 * step, 3785.0, 3792.0, 3775.0, 3790.0)
+    c1 = (now - 2 * step, 3795.0, 3800.0, 3780.0, 3790.0)   # opens outside: not a CRT
+    five = [(now - step + i * 300, 3790.0, 3795.0 if i < 6 else 3804.0, 3789.0, 3798.0)
+            for i in range(8)]
+    bundle = {"1h": [c0, c1], "5m": five, "_now": now + 8 * 300}
+    v = crt.verdict(crt.analyse(bundle), None, 3798.0, False)
+    assert v["reason"] == "candle_two_open", v
+    line = text_ar.live_line(v)
+    assert line and "سحبت القمة" in line and "3804.00" in line, line
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
