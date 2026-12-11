@@ -965,10 +965,11 @@ class GoldBot:
                 if bar[4] < bot:
                     lows = [series[j][3] for j in zones_mod.swings(series, 2)[1]]
                     tgts = sorted({round(x, 2) for x in lows if x < bar[4]}, reverse=True)[:3]
-                elif bar[4] > top:
-                    highs = [series[j][2] for j in zones_mod.swings(series, 2)[0]]
-                    tgts = sorted({round(x, 2) for x in highs if x > bar[4]})[:3]
                 else:
+                    # his rule names the swing lows as the targets, so a
+                    # rejection that sends price up has no target he approved:
+                    # it stays silent rather than printing swing highs under
+                    # his word اهدافك (the 23:35 message did exactly that)
                     continue
                 out.append((text_ar.zone_rejection_text(text_ar.ZONE_WORD[kind], tgts),
                             "zone rejected %s %s" % (kind, tf),
@@ -1437,23 +1438,17 @@ class GoldBot:
 
     # ----------------------------------------------------------------- loops
     def safe(self, fn, chat_id=None):
+        """Run one unit of work; a failure goes to the log and nowhere else.
+
+        His rule, 11 Dec 23:34: no error, traceback, retry notice or fallback
+        line ever reaches his chat again. He got "حصلت مشكلة وأنا بجهز الرد"
+        from here while the alert cycle was dying on a NameError, and it told
+        him nothing he could act on. The trace stays in the log.
+        """
         try:
             return fn()
         except Exception:
             self.log("error:\n" + traceback.format_exc())
-            # One apology an hour at most, and none at all while the feed is
-            # down: he read the same line three times in seven minutes, which
-            # is worse than silence. The log keeps the trace.
-            try:
-                if self.feed_suspect():
-                    return None
-                now = time.time()
-                if now - float(self.store.get("error_notice_ts") or 0) < 3600:
-                    return None
-                self.store.set("error_notice_ts", now)
-                self.send_text("حصلت مشكلة وأنا بجهز الرد. جرب تاني بعد شوية.", chat_id)
-            except Exception:
-                pass
             return None
 
     def bars_loop(self):
