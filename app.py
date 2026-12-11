@@ -260,6 +260,13 @@ def make_handler(bot, store, sync, blob):
             for part in query.split("&"):
                 if part.startswith("k="):
                     key = part[2:]
+            # who is calling: the keepalive pings leave no other trace, and a
+            # dead alert cycle looked healthy for three hours without this line.
+            # Only the path and the user agent, never the query: the admin key
+            # travels there.
+            ua = (self.headers.get("User-Agent") or "")[:60]
+            if path not in ("/audit", "/plaintext", "/bars", "/rawbars", "/tdusage"):
+                bot.log("req %s | %s" % (path, ua))
             if path in ("/", "/health"):
                 return self._send(200, health(bot, store, sync))
             if path == "/bars":

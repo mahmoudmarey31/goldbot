@@ -1993,3 +1993,22 @@ def test_the_zone_alerts_are_built_from_live_bars_in_his_words():
     assert all(t.startswith(("السعر رايح لمنطقه ", "حصل رفض من ")) for t in texts), texts
     assert all("&" not in t for t in texts), texts
     assert any(t.startswith("السعر رايح لمنطقه ") for t in texts), texts
+
+
+def test_no_class_attribute_is_read_without_self_inside_a_method():
+    """The 11 Dec bug: a bare LEVEL_EVENT_TYPES raised on every alert cycle.
+
+    The exception was swallowed by the safe wrapper, so the bot looked healthy
+    while sending nothing at all for three hours.
+    """
+    import inspect
+    import re
+    from goldbot import bot as bot_mod
+
+    src = inspect.getsource(bot_mod)
+    for name in ("LEVEL_EVENT_TYPES", "VIEWER_USERNAMES", "ZONE_TFS", "SCALE_TAG"):
+        for m in re.finditer(r"(?<![\w.])%s\b" % name, src):
+            if src[m.end():m.end() + 3].startswith(" ="):      # the definition itself
+                continue
+            raise AssertionError("%s is read without self. at %r" % (
+                name, src[max(0, m.start() - 40):m.start() + 40]))

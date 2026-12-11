@@ -728,7 +728,7 @@ class GoldBot:
                 messages.append((ev["type"], short, short.split("\n")[0], None, short))
         # every level that moved this cycle goes out as one message, with no
         # side on it, and each level speaks once an hour unless it flips state
-        level_evs = [e for e in events if e.get("type") in LEVEL_EVENT_TYPES]
+        level_evs = [e for e in events if e.get("type") in self.LEVEL_EVENT_TYPES]
         if self.cfg.get("send_level_reports", True):
             fresh_levels = self.level_report_fresh(level_evs)
         else:
@@ -809,6 +809,8 @@ class GoldBot:
             self.store.set("missed_log", missed[-30:])
         self.store.set("hold_logged", logged_holds[-60:])
         self.store.set("today_events", today[-30:])
+        # one line a cycle, so a cycle that dies before this point is visible
+        self.log("cycle ok: %d events, %d messages, %d sent" % (len(events), len(messages), sent))
         return sent
 
     # ------------------------------------------------------- outage bookkeeping
