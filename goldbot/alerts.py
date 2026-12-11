@@ -6,8 +6,12 @@ import time
 # something different on a 1h bar and on a daily bar, so one fixed number cannot
 # judge both: 13 points away is nothing for a 4h level and a long way off for a
 # 1h one. approach_points stays the fallback for a frame with no closed bar yet.
+# The daily and weekly bands are capped at the 4h band: a quarter of a 157-point
+# day is 39 points, which made the day open read as near from 24 points away on
+# 11 Dec, the same complaint he made about 13.57.
 NEAR_FRACTION = 0.25
 NEAR_FLOOR = 2.0
+NEAR_CAP_FRAME = "4h"
 
 
 def _key(kind, lv_key, tf, bar_ts):
@@ -63,16 +67,24 @@ def detect(store, bundle, lvl_data, cfg, price_his, pos, cooldown_seconds=6 * 36
         return abs(float(bar[2]) - float(bar[3]))
 
     ranges = {}
+
+    def range_of(tf):
+        if tf not in ranges:
+            ranges[tf] = frame_range(tf)
+        return ranges[tf]
+
     for lv in lvl_data["levels"]:
         if lv["kind"] == "fvg":
             continue
         # the level's own frame, not the frame it is watched on: a daily level is
         # judged against a daily bar, a 1h level against a 1h bar
         tf = lv.get("tf") or lv.get("watch_tf") or "1h"
-        if tf not in ranges:
-            ranges[tf] = frame_range(tf)
-        rng = ranges[tf]
-        near = max(NEAR_FLOOR, NEAR_FRACTION * rng) if rng else band
+        rng = range_of(tf)
+        near = NEAR_FRACTION * rng if rng else band
+        cap = range_of(NEAR_CAP_FRAME)
+        if cap:
+            near = min(near, NEAR_FRACTION * cap)
+        near = max(NEAR_FLOOR, near)
         if abs(lv["price"] - price_his) <= near:
             bucket = int(time.time() // (4 * 3600))
             events.append({"type": "near_level", "level": lv,

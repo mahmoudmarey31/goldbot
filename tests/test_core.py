@@ -1884,7 +1884,12 @@ def test_a_level_is_near_by_its_own_frame_not_by_one_fixed_number():
     four = {"key": "four", "label": "قمة آخر ٤ ساعات", "price": 3713.0, "kind": "high",
             "tf": "4h", "watch_tf": "15m"}
     cfg = {"sweep_min_points": 2.5, "break_buffer_points": 2.5, "approach_points": 8.0}
-    lvl = {"all": [hour, four], "levels": [hour, four]}
+    # a daily level 30 points off: a quarter of that 157-point day would be 39
+    # points and call it near, so the daily band is capped at the 4h band
+    bundle["1d"] = [(now - 172800, 3700, 3800, 3643, 3705, 1), (now - 86400, 3705, 3800, 3643, 3712, 1)]
+    day = {"key": "day", "label": "افتتاح اليوم", "price": 3730.0, "kind": "high",
+           "tf": "1d", "watch_tf": "1h"}
+    lvl = {"all": [hour, four, day], "levels": [hour, four, day]}
 
     class Store:
         def alert_seen(self, key, secs):
