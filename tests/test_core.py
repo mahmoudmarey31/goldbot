@@ -1878,6 +1878,33 @@ def test_the_open_candle_moves_onto_his_scale_with_the_rest_of_the_rung():
 
 
 
+def test_his_own_0200_candle_is_a_crt_long_after_the_measured_feed_gap():
+    from goldbot import crt
+
+    # the exact pair he sent: 01:00 closed 3688.45 / 3663.43, 02:00 swept the
+    # low to 3661.89 and the feed closed it at 3662.22, 1.21 under the CRL.
+    c1 = (1796936400, 3682.51, 3688.45, 3663.43, 3663.62, 0.0)
+    c2 = (1796940000, 3663.90, 3672.21, 3661.89, 3662.22, 0.0)
+    rung = crt._rung_state([c1, c2], [], None)
+    assert rung["swept_low"] is True and rung["swept_high"] is False
+    assert rung["opened_inside"] is True
+    assert rung["body_inside"] is True and rung["complete"] is True, rung
+    assert rung["direction"] == "long" and rung["stop"] == 3663.43 and rung["target"] == 3688.45
+
+    # the slack is the close test only: a sweep that does not clear the edge
+    # still is not a sweep, and a close past the slack is still outside
+    tight = (1796940000, 3663.90, 3672.21, 3663.43, 3662.22, 0.0)
+    assert crt._rung_state([c1, tight], [], None)["swept_low"] is False
+    assert crt._rung_state([c1, tight], [], None)["complete"] is False
+    far = (1796940000, 3663.90, 3672.21, 3661.89, 3661.70, 0.0)
+    assert crt.close_inside(far[4], 3663.43, 3688.45) is False
+    assert crt.close_inside(3662.22, 3663.43, 3688.45) is True
+    # both sides gone is still not a CRT, slack or no slack
+    both = (1796940000, 3663.90, 3690.00, 3661.89, 3662.22, 0.0)
+    assert crt._rung_state([c1, both], [], None)["complete"] is False
+
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

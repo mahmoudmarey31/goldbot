@@ -220,7 +220,7 @@ def audit_report(bot, store):
                           "c2": [round(o, 2), round(h, 2), round(l, 2), round(c, 2)],
                           "open_inside": crl <= o <= crh, "wick_out": h > crh or l < crl,
                           "swept_both": h > crh and l < crl,
-                          "close_inside": crl < c < crh})
+                          "close_inside": crt_mod.close_inside(c, crl, crh)})
         frames[htf] = {"crt_frame": htf in crt_mod.CRT_FRAMES, "pairs": pairs}
     return {"ok": True, "offset": off, "sent_log": store.get("sent_log") or [],
             "missed_log": store.get("missed_log") or [], "frames": frames}

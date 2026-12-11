@@ -17,6 +17,20 @@ LADDER = [("1w", "4h"), ("1d", "1h"), ("4h", "15m"), ("1h", "5m")]
 # frames inside a higher-frame CRT, never a CRT frame of their own.
 CRT_FRAMES = ("1w", "1d", "4h", "1h")
 
+# The feed's hourly close sits below his broker's right at the hour boundary: on
+# his 02:00 candle the feed closed 3662.22 while the low he drew on his own
+# chart is 3663.08, a gap of 0.86 to 1.2 points across the bars he sent. That
+# gap is the feed's, not his chart's, so the close-back-inside test allows for
+# it. It is HIS number (11 Dec 03:11, measured from that one candle), not a
+# floor of mine, and it touches the close only: the open test, the sweep test
+# and the swept-both rule stay strict.
+CRT_CLOSE_SLACK = 1.5
+
+
+def close_inside(close, crl, crh, slack=CRT_CLOSE_SLACK):
+    """His close-back-inside test, with the measured feed gap allowed for."""
+    return (float(crl) - slack) < float(close) < (float(crh) + slack)
+
 
 def _forming_bar(last_closed_ts, ltf_raw, htf_secs):
     """The higher-frame candle that is still open, folded from the entry frame.
@@ -81,7 +95,7 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     opened_inside = crl <= candle2[1] <= crh
     swept_high = candle2[2] > crh
     swept_low = candle2[3] < crl
-    body_inside = crl < candle2[4] < crh
+    body_inside = close_inside(candle2[4], crl, crh)
     # his rule (10 Dec): the wick takes the liquidity on ONE side. A candle that
     # runs both edges of candle one is not a CRT.
     swept_both = swept_high and swept_low
