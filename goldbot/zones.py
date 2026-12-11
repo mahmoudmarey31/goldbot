@@ -29,6 +29,32 @@ def swings(bars, k=2):
     return highs, lows
 
 
+def find_rejection_blocks(bars, tf, lookback=40):
+    """Rejection blocks: the candle that swept the prior candle's extreme and closed back inside it.
+
+    RB is his third zone type (11 Dec 21:10). One line: the rejection candle
+    itself, the one whose wick took the previous candle's high or low and whose
+    body closed back inside that previous candle's range; the wick edge it swept
+    is the block, and the block dies when a later close trades through the
+    candle's other side.
+    """
+    out = []
+    start = max(1, len(bars) - lookback)
+    for i in range(start, len(bars) - 1):
+        bar, prev = bars[i], bars[i - 1]
+        if bar[2] > prev[2] and bar[4] < prev[2]:
+            edge = bar[2]
+            if not any(b[4] > edge for b in bars[i + 1:]):
+                out.append({"kind": "rb_high", "tf": tf, "edge": edge, "top": edge,
+                            "bottom": prev[2], "born": bar[0]})
+        elif bar[3] < prev[3] and bar[4] > prev[3]:
+            edge = bar[3]
+            if not any(b[4] < edge for b in bars[i + 1:]):
+                out.append({"kind": "rb_low", "tf": tf, "edge": edge, "top": prev[3],
+                            "bottom": edge, "born": bar[0]})
+    return out
+
+
 def find_zones(bars, tf, k=2, lookahead=12):
     """Live zones in one series of bars, oldest first."""
     if len(bars) < 2 * k + 2:      # enough for one swing and one bar after it

@@ -1945,3 +1945,29 @@ def test_a_monthly_bar_is_closed_by_the_calendar_not_a_fixed_step():
     assert feed.bar_closed("1M", nov, mid_dec) is True
     assert feed.closed_bars({"1M": [(nov, 1, 2, 0.5, 1.5, 0), (dec, 1, 3, 0.5, 2.5, 0)],
                              "_now": mid_dec}, "1M") == [(nov, 1, 2, 0.5, 1.5, 0)]
+
+
+def test_a_rejection_block_is_the_candle_that_swept_and_closed_back_inside():
+    """His third zone type, 11 Dec 21:10: the rejection candle itself."""
+    from goldbot import zones
+
+    bars = [(0, 3700, 3705, 3695, 3701, 0),
+            (3600, 3701, 3710, 3700, 3704, 0),     # swept 3705 and closed back under it
+            (7200, 3704, 3706, 3700, 3702, 0),
+            (10800, 3702, 3712, 3701, 3709, 0)]    # swept 3706 and closed above it
+    out = zones.find_rejection_blocks(bars, "1h")
+    kinds = [z["kind"] for z in out]
+    assert "rb_high" in kinds, out
+    top = [z for z in out if z["kind"] == "rb_high"][0]
+    assert top["edge"] == 3710, top        # the wick it swept is the block
+
+
+def test_the_rejection_alert_is_his_three_part_shape():
+    """One fixed line, his word, then the targets one per line, nearest first."""
+    from goldbot import text_ar as t
+
+    assert t.zone_rejection_text([3683.55, 3641.27]) == (
+        "حصل رفض من FVG &OB &RB\nاهدافك\n3683.55\n3641.27")
+    assert t.zone_rejection_text([]) == "حصل رفض من FVG &OB &RB\nاهدافك"
+    assert t.zone_approach_line(t.ZONE_WORD["rb"], 3789.88) == "السعر رايح لمنطقه RB عند 3789.88"
+    assert t.zone_approach_line(t.ZONE_WORD["ob"], 3754.74) == "السعر رايح لمنطقه OB عند 3754.74"

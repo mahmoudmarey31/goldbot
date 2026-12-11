@@ -640,12 +640,23 @@ def zone_approach_line(kind_word, price):
     return "السعر رايح لمنطقه %s عند %s" % (kind_word, p(price))
 
 
-def zone_rejection_line(kind_words, targets=None):
-    """His line for a rejection at a zone, with the swing lows as the targets."""
-    line = "حصل رفض من %s" % kind_words
-    if targets:
-        line += " والاهداف القيعان: " + "، ".join(p(x) for x in targets)
-    return line
+# his zone words, 11 Dec 21:10: FVG, OB, RB, and the Asia sweep on its own
+ZONE_WORD = {"fvg": "FVG", "ob": "OB", "rb": "RB", "asia": "liquidity sweep (Asia)"}
+
+
+def zone_rejection_text(targets=None):
+    """His rejection alert, 11 Dec 21:10: one fixed line, then his word, then the numbers.
+
+    حصل رفض من FVG &OB &RB
+    اهدافك
+    X
+    Y
+    Z
+    """
+    rows = ["حصل رفض من FVG &OB &RB", "اهدافك"]
+    for x in (targets or [])[:3]:
+        rows.append(p(x))
+    return "\n".join(rows)
 
 
 def crt_template(rung):
