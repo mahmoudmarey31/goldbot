@@ -1,6 +1,6 @@
 """Levels for the CRT / ICT ladder: Weekly->4H, Daily->1H, 4H->15m, 1H->5m."""
 
-WATCH_TF = {"1w": "4h", "1d": "1h", "4h": "15m", "1h": "5m"}
+WATCH_TF = {"1M": "1w", "1w": "4h", "1d": "1h", "4h": "15m", "1h": "5m"}
 
 
 def _lv(key, label, price, kind, weight, tf, tag=""):

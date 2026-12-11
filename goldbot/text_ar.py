@@ -622,9 +622,38 @@ def crt_lines(crt_data, price_his=None):
     return rows
 
 
+# his letters for the frames, 11 Dec: M, W, 4H, 1H
+FRAME_LABEL = {"1M": "M", "1w": "W", "4h": "4H", "1h": "1H", "1d": "D"}
+
+
+def frame_label(htf):
+    """The frame as he writes it: M, W, 4H, 1H."""
+    return FRAME_LABEL.get(htf, (htf or "").upper())
+
+
+def crt_template(rung):
+    """His template, 11 Dec 21:03, character for character.
+
+    Six lines, his spacing, the trailing spaces kept and no space after the last
+    colon. Only the frame, the side and the two numbers are filled in: the stop
+    is the number just beyond candle two's sweep wick, the target is the wick of
+    candle one, the side the liquidity was not taken from.
+    """
+    direction = rung.get("direction")
+    side = "بيع" if direction == "short" else ("شرا" if direction == "long" else "مش محدد")
+    return "\n".join([
+        "نموذج CRT اتحقق ",
+        " TIME FRAME %s " % frame_label(rung.get("htf")),
+        "الشمعه ٢ سحبت سيولة الشمعه ١ ",
+        "الاتجاه : %s " % side,
+        "الستوب : %s " % p(rung.get("stop")),
+        "الهدف بالرقم :%s" % p(rung.get("target")),
+    ])
+
+
 def crt_alert(rung, levels=None, now_ts=None, price_his=None):
-    """The alert for a rung that just closed: the rung line, nothing added."""
-    return rung_line(rung, price_his)
+    """The alert for a rung that just closed: his own template, nothing added."""
+    return crt_template(rung)
 
 
 def crt_alert_full(rung, levels=None):

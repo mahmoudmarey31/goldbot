@@ -189,7 +189,7 @@ def bars_report(bot, store):
     from goldbot import feed as feed_mod
     bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=False, caller="probe")
     frames = {}
-    for tf in ("5m", "15m", "1h", "4h", "1d", "1w"):
+    for tf in ("5m", "15m", "1h", "4h", "1d", "1w", "1M"):
         rows = bundle.get(tf) or []
         step = feed_mod.TF_SECONDS[tf]
         gaps = Counter(rows[i + 1][0] - rows[i][0] for i in range(len(rows) - 1))

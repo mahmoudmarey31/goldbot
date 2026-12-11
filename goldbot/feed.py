@@ -166,10 +166,14 @@ GOLDAPI = "https://api.gold-api.com/price/XAU"
 DUKA = "https://datafeed.dukascopy.com/datafeed/XAUUSD/{y}/{m:02d}/{d:02d}/{h:02d}h_ticks.bi5"
 
 TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
-              "4h": 14400, "1d": 86400, "1w": 604800}
+              "4h": 14400, "1d": 86400, "1w": 604800,
+              # a month is not a fixed number of seconds: this value is only a
+              # fallback, and bar_closed reads the calendar for 1M
+              "1M": 2592000}
 WEEK_ANCHOR = 345600  # 1970-01-05, a Monday
 YF = {"5m": ("5m", "5d"), "15m": ("15m", "20d"), "1h": ("60m", "60d"),
-      "4h": ("60m", "60d"), "1d": ("1d", "1y"), "1w": ("1wk", "5y")}
+      "4h": ("60m", "60d"), "1d": ("1d", "1y"), "1w": ("1wk", "5y"),
+      "1M": ("1mo", "10y")}
 # Ceiling on how long a cached frame may live: one bar. The real gate is
 # _is_current - a frame is refetched when a newer bar has closed, not on a
 # timer, or the daily API budget goes on bars that cannot have changed.
@@ -378,8 +382,9 @@ def fetch_yahoo(tf, symbol=None, with_meta=False):
     return bars
 
 
-TD_INTERVAL = {"5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day", "1w": "1week"}
-TD_SIZE = {"5m": 300, "15m": 300, "1h": 300, "4h": 300, "1d": 250, "1w": 120}
+TD_INTERVAL = {"5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day",
+               "1w": "1week", "1M": "1month"}
+TD_SIZE = {"5m": 300, "15m": 300, "1h": 300, "4h": 300, "1d": 250, "1w": 120, "1M": 60}
 
 
 def _is_daily_cap(exc):
@@ -507,19 +512,37 @@ def _yahoo_bars(tf, cfg):
     return fresh
 
 
+def bar_closed(tf, ts, now_ts=None):
+    """Whether one bar has fully closed, by the calendar where the frame needs it.
+
+    A month is 28 to 31 days, so no fixed number of seconds can decide it: a
+    monthly bar is closed when its month is behind the current one, which keeps
+    the month in progress out of every CRT.
+    """
+    now_ts = now_ts or time.time()
+    if tf == "1M":
+        a = datetime.utcfromtimestamp(int(ts))
+        b = datetime.utcfromtimestamp(int(now_ts))
+        return (a.year, a.month) < (b.year, b.month)
+    return int(ts) + TF_SECONDS[tf] <= now_ts
+
+
 def _newest_closed_start(tf, now_ts):
     """Start of the newest bar that has fully closed on this timeframe."""
     bar = TF_SECONDS[tf]
     if tf == "1w":
         return WEEK_ANCHOR + ((int(now_ts) - WEEK_ANCHOR) // bar - 1) * bar
+    if tf == "1M":
+        dt = datetime.utcfromtimestamp(int(now_ts))
+        year, month = (dt.year, dt.month - 1) if dt.month > 1 else (dt.year - 1, 12)
+        return int(calendar.timegm(datetime(year, month, 1).timetuple()))
     return (int(now_ts) // bar - 1) * bar
 
 
 def _is_current(tf, rows, now_ts=None):
     """True when the cache already holds the newest closed bar."""
     now_ts = now_ts or time.time()
-    bar = TF_SECONDS[tf]
-    closed = [int(r[0]) for r in (rows or []) if int(r[0]) + bar <= now_ts]
+    closed = [int(r[0]) for r in (rows or []) if bar_closed(tf, r[0], now_ts)]
     return bool(closed) and closed[-1] >= _newest_closed_start(tf, now_ts)
 
 
@@ -819,9 +842,8 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False, caller="cycle"):
 
 def closed_bars(bundle, tf):
     """Bars of one timeframe that have finished. The in-progress bar is excluded."""
-    step = TF_SECONDS[tf]
     now_ts = bundle.get("_now") or time.time()
-    return [b for b in (bundle.get(tf) or []) if b[0] + step <= now_ts]
+    return [b for b in (bundle.get(tf) or []) if bar_closed(tf, b[0], now_ts)]
 
 
 def warm_cache(store, cfg):

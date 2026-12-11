@@ -231,8 +231,8 @@ def test_every_alert_states_the_side_in_one_word():
     long_rung = {"htf": "4h", "ltf": "15m", "sweep_side": "low", "direction": "long",
                  "complete": True, "crh": 3844.0, "crl": 3795.4, "stop": 3795.4, "target": 3844.0}
     short_rung = dict(long_rung, sweep_side="high", direction="short", stop=3844.0, target=3795.4)
-    assert text_ar.crt_alert(long_rung).splitlines()[0].startswith("CRT 4h: شرا")
-    assert text_ar.crt_alert(short_rung).splitlines()[0].startswith("CRT 4h: بيع")
+    assert "الاتجاه : شرا " in text_ar.crt_alert(long_rung)
+    assert "الاتجاه : بيع " in text_ar.crt_alert(short_rung)
     # a level report carries no side at all: the same level read twice gave him
     # بيع then شرا inside twelve minutes
     swept_high = {"type": "sweep", "tf": "1h",
@@ -299,12 +299,9 @@ def test_a_crt_signal_names_its_stop_and_its_own_target_only():
             "candle2_low": 3790.0, "candle2_high": 3841.0}
     levels = [{"price": 3849.3, "label": "1d high"}, {"price": 3861.0, "label": "1w high"}]
     text = text_ar.crt_alert(rung, levels)
-    assert text.splitlines()[0] == \
-        "CRT 4h: شرا | المستوى 3795.40 (CRL) | سحب تحت لـ 3790.00 | الجسم رجع جوه", text
-    assert "ستوب 3795.40 (بعد قاع السحب" in text, text
-    assert "هدف 3844.00 (الضفة التانية)" in text, text
+    assert text == ("نموذج CRT اتحقق \n TIME FRAME 4H \nالشمعه ٢ سحبت سيولة الشمعه ١ \n"
+                    "الاتجاه : شرا \nالستوب : 3795.40 \nالهدف بالرقم :3844.00"), text
     assert "3849.30" not in text and "3861.00" not in text, text
-    assert len(text.splitlines()) == 2, text
     full = text_ar.crt_alert_full(rung, levels)
     assert "الهدف 3844.00" in full, full
     assert "3849.30" not in full and "دخول" not in full, full
@@ -570,10 +567,9 @@ def test_a_crt_alert_names_no_entry_at_all():
             "candle2_high": 3808.10, "candle2_low": 3780.0}
     text = text_ar.crt_alert(rung, None, None, 3798.0)
     assert "دخول" not in text and "فجوة" not in text and "افتتاح" not in text, text
-    assert "المستوى 3804.63 (CRH)" in text and "سحب فوق لـ 3808.10" in text, text
-    assert "ستوب 3804.63 (بعد قمة السحب" in text and "هدف 3776.54" in text, text
-    assert "مكافأة 21.46 نقطة" in text, text        # from the price, not the stop
-    assert len(text.splitlines()) == 2, text
+    assert "الستوب : 3804.63 " in text and "الهدف بالرقم :3776.54" in text, text
+    assert "المستوى" not in text and "مكافأة" not in text, text   # his six lines, nothing added
+    assert len(text.splitlines()) == 6, text
 
 
 def test_the_minute_budget_refuses_the_eighth_call_and_recovers():
@@ -1912,3 +1908,40 @@ def test_the_level_path_can_be_held_off_on_its_own():
         level_report_next = bot_mod.GoldBot.level_report_next
 
     assert "موقوف" in B().level_report_next({})
+
+
+def test_the_crt_alert_is_his_template_character_for_character():
+    """His six lines, his spacing, trailing spaces kept, no space after the last colon."""
+    from goldbot import text_ar
+
+    rung = {"htf": "1h", "direction": "short", "stop": 3726.16162, "target": 3707.6930899999998}
+    assert text_ar.crt_alert(rung) == (
+        "نموذج CRT اتحقق \n"
+        " TIME FRAME 1H \n"
+        "الشمعه ٢ سحبت سيولة الشمعه ١ \n"
+        "الاتجاه : بيع \n"
+        "الستوب : 3726.16 \n"
+        "الهدف بالرقم :3707.69")
+
+
+def test_the_frames_are_his_letters_in_his_order():
+    """M, W, 4H, 1H: monthly first, no daily."""
+    from goldbot import crt, text_ar
+
+    assert [htf for htf, _ in crt.LADDER] == ["1M", "1w", "4h", "1h"]
+    assert "1d" not in crt.CRT_FRAMES
+    assert [text_ar.frame_label(f) for f in ("1M", "1w", "4h", "1h")] == ["M", "W", "4H", "1H"]
+
+
+def test_a_monthly_bar_is_closed_by_the_calendar_not_a_fixed_step():
+    """A month runs 28 to 31 days, so seconds cannot decide whether it closed."""
+    from datetime import datetime, timezone as _tz
+    from goldbot import feed
+
+    dec = int(datetime(2026, 12, 1, tzinfo=_tz.utc).timestamp())
+    nov = int(datetime(2026, 11, 1, tzinfo=_tz.utc).timestamp())
+    mid_dec = int(datetime(2026, 12, 20, 12, tzinfo=_tz.utc).timestamp())
+    assert feed.bar_closed("1M", dec, mid_dec) is False     # the month in progress
+    assert feed.bar_closed("1M", nov, mid_dec) is True
+    assert feed.closed_bars({"1M": [(nov, 1, 2, 0.5, 1.5, 0), (dec, 1, 3, 0.5, 2.5, 0)],
+                             "_now": mid_dec}, "1M") == [(nov, 1, 2, 0.5, 1.5, 0)]
