@@ -1879,8 +1879,10 @@ def test_a_level_is_near_by_its_own_frame_not_by_one_fixed_number():
     bundle = {"_now": now,
               "1h": [(now - 7200, 3702, 3710, 3698, 3705, 1), (now - 3600, 3705, 3720, 3700, 3712, 1)],
               "4h": [(now - 28800, 3700, 3712, 3688, 3705, 1), (now - 14400, 3705, 3740, 3680, 3712, 1)]}
-    hour = {"key": "hour", "label": "قمة آخر ساعة", "price": 3713.0, "kind": "high", "watch_tf": "1h"}
-    four = {"key": "four", "label": "قمة آخر ٤ ساعات", "price": 3713.0, "kind": "high", "watch_tf": "4h"}
+    hour = {"key": "hour", "label": "قمة آخر ساعة", "price": 3713.0, "kind": "high",
+            "tf": "1h", "watch_tf": "5m"}
+    four = {"key": "four", "label": "قمة آخر ٤ ساعات", "price": 3713.0, "kind": "high",
+            "tf": "4h", "watch_tf": "15m"}
     cfg = {"sweep_min_points": 2.5, "break_buffer_points": 2.5, "approach_points": 8.0}
     lvl = {"all": [hour, four], "levels": [hour, four]}
 

@@ -66,7 +66,9 @@ def detect(store, bundle, lvl_data, cfg, price_his, pos, cooldown_seconds=6 * 36
     for lv in lvl_data["levels"]:
         if lv["kind"] == "fvg":
             continue
-        tf = lv.get("watch_tf") or "1h"
+        # the level's own frame, not the frame it is watched on: a daily level is
+        # judged against a daily bar, a 1h level against a 1h bar
+        tf = lv.get("tf") or lv.get("watch_tf") or "1h"
         if tf not in ranges:
             ranges[tf] = frame_range(tf)
         rng = ranges[tf]
