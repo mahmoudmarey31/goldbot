@@ -118,8 +118,9 @@ def td_usage(store):
     for name, url in (
             ("api_usage", "https://api.twelvedata.com/api_usage?apikey=%s" % key),
             ("account", "https://api.twelvedata.com/account?apikey=%s" % key),
-            ("probe_5m", "https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5m"
-                         "&outputsize=1&timezone=UTC&apikey=%s" % key)):
+            ("probe_5m", "https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=%s"
+                         "&outputsize=1&timezone=UTC&apikey=%s"
+                         % (feed_mod.TD_INTERVAL["5m"], key))):
         try:
             body = feed_mod._get(url, timeout=20, tries=1) or "{}"
             try:
