@@ -56,30 +56,38 @@ def bar_ohlc(bar):
 
 
 def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
-    """One boundary comparison for a given session offset, or None when it agrees."""
+    """(compared, fault) for one boundary offset.
+
+    compared is False when the entry frame has nothing in that window: an empty
+    window proves nothing either way and must not be read as agreement.
+    """
     start = float(htf_bar[0]) + offset
     end = start + float(htf_secs)
     inside = [b for b in ltf_bars if start <= float(b[0]) < end]
     if not inside:
-        return None
+        return False, None
     first, last = inside[0], inside[-1]
-    if float(first[0]) == start and abs(float(first[1]) - float(htf_bar[1])) > tol:
-        return {"reason": "open_mismatch", "bar_ts": float(htf_bar[0]),
-                "htf": round(float(htf_bar[1]), 2), "ltf": round(float(first[1]), 2),
-                "gap": round(abs(float(first[1]) - float(htf_bar[1])), 2)}
-    if float(last[0]) == end - float(ltf_secs) and abs(float(last[4]) - float(htf_bar[4])) > tol:
-        return {"reason": "close_mismatch", "bar_ts": float(htf_bar[0]),
-                "htf": round(float(htf_bar[4]), 2), "ltf": round(float(last[4]), 2),
-                "gap": round(abs(float(last[4]) - float(htf_bar[4])), 2)}
+    # the window has to be tiled exactly by the entry frame, otherwise a shifted
+    # offset can pick up the neighbouring bar and call that a disagreement
+    if float(first[0]) != start or float(last[0]) + float(ltf_secs) != end:
+        return False, None
+    if abs(float(first[1]) - float(htf_bar[1])) > tol:
+        return True, {"reason": "open_mismatch", "bar_ts": float(htf_bar[0]),
+                      "htf": round(float(htf_bar[1]), 2), "ltf": round(float(first[1]), 2),
+                      "gap": round(abs(float(first[1]) - float(htf_bar[1])), 2)}
+    if abs(float(last[4]) - float(htf_bar[4])) > tol:
+        return True, {"reason": "close_mismatch", "bar_ts": float(htf_bar[0]),
+                      "htf": round(float(htf_bar[4]), 2), "ltf": round(float(last[4]), 2),
+                      "gap": round(abs(float(last[4]) - float(htf_bar[4])), 2)}
     hi = max(float(b[2]) for b in inside)
     lo = min(float(b[3]) for b in inside)
     if float(htf_bar[2]) > hi + tol or float(htf_bar[3]) < lo - tol:
-        return {"reason": "envelope", "bar_ts": float(htf_bar[0]),
-                "htf": [round(float(htf_bar[2]), 2), round(float(htf_bar[3]), 2)],
-                "ltf": [round(hi, 2), round(lo, 2)],
-                "gap": round(max(abs(float(htf_bar[2]) - hi),
-                                 abs(float(htf_bar[3]) - lo)), 2)}
-    return None
+        return True, {"reason": "envelope", "bar_ts": float(htf_bar[0]),
+                      "htf": [round(float(htf_bar[2]), 2), round(float(htf_bar[3]), 2)],
+                      "ltf": [round(hi, 2), round(lo, 2)],
+                      "gap": round(max(abs(float(htf_bar[2]) - hi),
+                                       abs(float(htf_bar[3]) - lo)), 2)}
+    return True, None
 
 
 def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL,
@@ -103,16 +111,24 @@ def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL,
     if now is not None and grace and float(now) - (float(bar[0]) + float(htf_secs)) < float(grace):
         return None                      # too young to compare: it may still be filling
     steps = int(ltf_secs) or 1
-    offsets = [0]
+    # the same bar can be stamped at the start of its window or at the end of
+    # it, depending on the provider and the frame: the 4h series here keeps the
+    # 10:00-14:00 bucket stamped 14:00, so a window shifted back by one whole
+    # frame has to be tried too before the bar is called wrong
+    offsets = [0, -int(htf_secs)]
     for k in (1, 2, 3, 4, 6, 8):
         offsets.extend([-k * steps, k * steps])
     first_fault = None
+    compared = 0
     for offset in offsets:
-        fault = _fault_at(bar, ltf_bars, htf_secs, ltf_secs, tol, offset)
+        seen, fault = _fault_at(bar, ltf_bars, htf_secs, ltf_secs, tol, offset)
+        if not seen:
+            continue                     # nothing in that window: proves nothing
+        compared += 1
         if fault is None:
-            return None
+            return None                  # this window explains the bar
         first_fault = first_fault or fault
-    return first_fault
+    return first_fault if compared else None
 
 
 def bar_revised(seen, ohlc, tol=BAR_CHAIN_TOL):

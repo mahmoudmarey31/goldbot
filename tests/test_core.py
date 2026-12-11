@@ -1780,6 +1780,23 @@ def test_a_bar_that_just_closed_is_not_compared_until_the_feed_finishes_it():
                          now=start + step + 1200)["reason"] == "close_mismatch"
 
 
+def test_a_bar_stamped_at_the_end_of_its_window_is_not_refused():
+    """This 4h series keeps the 10:00-14:00 bucket stamped 14:00."""
+    from goldbot import crt
+    step, lstep = 14400, 900
+    start = 1796000000
+    bars = [(start + i * lstep, 3790.0 if i == 0 else 3795.0,
+             3796.0 if i != 5 else 3810.0, 3789.0, 3795.0) for i in range(48)]
+    # the bar covers the sixteen 15m bars before its own stamp, not after it
+    window = bars[16:32]
+    bar = (start + 32 * lstep, window[0][1], max(b[2] for b in window),
+           min(b[3] for b in window), window[-1][4])
+    assert crt.bar_fault([bar], bars, step, lstep, now=start + 48 * lstep + 1200) is None
+    # and a bar whose numbers no window explains is still refused
+    lying = (bar[0], bar[1], bar[2], bar[3], bar[4] + 20.0)
+    assert crt.bar_fault([lying], bars, step, lstep, now=start + 48 * lstep + 1200) is not None
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
