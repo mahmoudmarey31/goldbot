@@ -1979,14 +1979,16 @@ def test_the_zone_alerts_are_built_from_live_bars_in_his_words():
     from goldbot import bot as bot_mod
 
     class Z:
+        ZONE_FRAMES = bot_mod.GoldBot.ZONE_FRAMES
         ZONE_TFS = bot_mod.GoldBot.ZONE_TFS
         zone_alert_messages = bot_mod.GoldBot.zone_alert_messages
 
-    bars = [(i * 3600, 3690, 3695, 3688, 3694, 0) for i in range(6)]
-    bars += [(6 * 3600, 3694, 3700, 3693, 3699, 0),
-             (7 * 3600, 3699, 3706, 3698, 3705, 0),
-             (8 * 3600, 3705, 3708, 3696, 3697, 0)]
-    snap = {"bundle": {"1h": bars, "4h": bars, "_now": 9 * 3600 + 60},
+    step = 14400                       # 4h bars: OB and FVG speak on the big frames
+    bars = [(i * step, 3690, 3695, 3688, 3694, 0) for i in range(6)]
+    bars += [(6 * step, 3694, 3700, 3693, 3699, 0),
+             (7 * step, 3699, 3706, 3698, 3705, 0),
+             (8 * step, 3705, 3708, 3696, 3697, 0)]
+    snap = {"bundle": {"1h": bars, "4h": bars, "_now": 9 * step + 60},
             "price_his": 3700.0, "offset": 0.0, "asia": {}}
     out = Z().zone_alert_messages(snap)
     texts = [t for t, _, _, _, _ in out]

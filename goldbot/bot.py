@@ -921,16 +921,21 @@ class GoldBot:
         fresh = self.level_report_fresh(evs, dry=True)
         return text_ar.level_report(fresh, snap["price_his"]) if fresh else None
 
-    ZONE_TFS = ("1h", "4h")
+    # his frames for each zone kind, 11 Dec 23:37: OB and FVG on the big frames
+    # only, M W D 4H, nothing from 1H; RB and the Asia sweep keep 1H and 4H
+    ZONE_FRAMES = {"fvg": ("1M", "1w", "1d", "4h"),
+                   "ob": ("1M", "1w", "1d", "4h"),
+                   "rb": ("1h", "4h")}
+    ZONE_TFS = ("1M", "1w", "1d", "4h", "1h")
 
     def zone_alert_messages(self, snap):
-        """His two zone alerts, 11 Dec 21:10.
+        """His two zone alerts, 11 Dec: the approach line and the rejection block.
 
-        One line when price comes within a quarter of that frame's range of a
-        zone edge, and his three-part rejection block when a closed candle
-        trades into a zone and closes back out of it. Zones are the three he
+        One line with the side when price comes within a quarter of that frame's
+        range of a zone edge, and his rejection block when a closed candle
+        trades into a zone and closes back out below it. Zones are the three he
         named, FVG, OB and RB, plus the Asia range edges, which keep their own
-        wording. Nothing is added: no stop, no reward, no side.
+        wording. OB and FVG speak on M, W, D and 4H only; RB on 1H and 4H.
         """
         from . import levels as levels_mod
         from . import zones as zones_mod
@@ -940,19 +945,31 @@ class GoldBot:
         offset = snap.get("offset") or 0.0
         out = []
         for tf in self.ZONE_TFS:
+            kinds = [k for k, frames in self.ZONE_FRAMES.items() if tf in frames]
+            if not kinds:
+                continue
             rows = closed_bars(bundle, tf)
             if len(rows) < 3:
                 continue
             series = [(b[0],) + tuple(float(x) + offset for x in b[1:]) for b in rows]
             band = max(2.0, alerts_mod.NEAR_FRACTION * abs(series[-1][2] - series[-1][3]))
             found = []
-            for g in levels_mod.find_fvgs(series):
-                found.append(("fvg", g["bot"] if g["kind"] == "fvg_up" else g["top"],
-                              g["bot"], g["top"], g["born"]))
-            for z in zones_mod.find_zones(series, tf):
-                found.append(("ob", z["edge"], z["bottom"], z["top"], z["born"]))
-            for r in zones_mod.find_rejection_blocks(series, tf):
-                found.append(("rb", r["edge"], r["bottom"], r["top"], r["born"]))
+            if "fvg" in kinds:
+                for g in levels_mod.find_fvgs(series):
+                    found.append(("fvg", g["bot"] if g["kind"] == "fvg_up" else g["top"],
+                                  g["bot"], g["top"], g["born"]))
+            if "ob" in kinds:
+                for z in zones_mod.find_zones(series, tf):
+                    found.append(("ob", z["edge"], z["bottom"], z["top"], z["born"]))
+            if "rb" in kinds:
+                for r in zones_mod.find_rejection_blocks(series, tf):
+                    found.append(("rb", r["edge"], r["bottom"], r["top"], r["born"]))
+            # his rule, 11 Dec 23:37: when a zone is both an order block and a
+            # rejection block it is an OB; RB is only the label for a rejection
+            # block that is not an order block
+            ob_edges = [f[1] for f in found if f[0] == "ob"]
+            found = [f for f in found
+                     if not (f[0] == "rb" and any(abs(f[1] - e) <= 0.5 for e in ob_edges))]
             bar = series[-1]
             for kind, edge, bot, top, born in found:
                 first = bot if bot > price else top          # the edge price meets first
@@ -985,7 +1002,9 @@ class GoldBot:
                 continue
             band = max(2.0, alerts_mod.NEAR_FRACTION * abs(asia["high"] - asia["low"]))
             if abs(edge - price) <= band:
-                out.append((text_ar.zone_approach_line(text_ar.ZONE_WORD["asia"], edge),
+                out.append((text_ar.zone_approach_line(
+                                text_ar.ZONE_WORD["asia"], edge,
+                                text_ar.zone_side(edge, edge, price)),
                             "zone near asia %s" % side,
                             "zappro|asia|%s|%d" % (side, int(asia.get("start") or 0)), "1h", edge))
         return out
