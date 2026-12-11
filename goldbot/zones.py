@@ -29,6 +29,26 @@ def swings(bars, k=2):
     return highs, lows
 
 
+def find_liquidity_sweeps(bars, k=2, lookback=60):
+    """Where liquidity was taken on this frame: a wick through the prior swing that closed back.
+
+    His course point, 11 Dec 23:40: an FVG that forms after a sweep is mostly
+    respected, one that forms before it is mostly disrespected and inverts. This
+    is the sweep test the FVG filter needs, with the bar index of the sweep.
+    """
+    out = []
+    start = max(k, len(bars) - lookback)
+    for i in range(start, len(bars)):
+        o, h, l, c = bars[i][1], bars[i][2], bars[i][3], bars[i][4]
+        prev_high = max(b[2] for b in bars[i - k:i])
+        prev_low = min(b[3] for b in bars[i - k:i])
+        if h > prev_high and c < prev_high:
+            out.append({"i": i, "kind": "high", "level": prev_high, "ts": bars[i][0]})
+        elif l < prev_low and c > prev_low:
+            out.append({"i": i, "kind": "low", "level": prev_low, "ts": bars[i][0]})
+    return out
+
+
 def find_order_blocks(bars, tf, k=2, lookahead=12):
     """Order blocks, his course definition (11 Dec 23:39).
 

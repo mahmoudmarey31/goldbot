@@ -955,9 +955,25 @@ class GoldBot:
             band = max(2.0, alerts_mod.NEAR_FRACTION * abs(series[-1][2] - series[-1][3]))
             found = []
             if "fvg" in kinds:
+                # his course, 11 Dec 23:40: only a gap that formed after a
+                # liquidity sweep on this frame is alerted; one that formed
+                # before the sweep is mostly disrespected and inverts. The 50
+                # percent of the gap is the level that matters most, so that is
+                # the price the line names.
+                sweeps = zones_mod.find_liquidity_sweeps(series)
+                index_of = {b[0]: n for n, b in enumerate(series)}
                 for g in levels_mod.find_fvgs(series):
-                    found.append(("fvg", g["bot"] if g["kind"] == "fvg_up" else g["top"],
-                                  g["bot"], g["top"], g["born"]))
+                    at = index_of.get(g["born"])
+                    if at is None:
+                        continue
+                    # the sweep has to be the one the gap runs from: a bullish
+                    # gap needs sell-side liquidity taken just before it, a
+                    # bearish gap needs buy-side. Five bars is my window.
+                    want = "low" if g["kind"] == "fvg_up" else "high"
+                    if not any(sw["kind"] == want and 0 < at - sw["i"] <= 5 for sw in sweeps):
+                        continue
+                    mid = (float(g["top"]) + float(g["bot"])) / 2.0
+                    found.append(("fvg", mid, g["bot"], g["top"], g["born"]))
             if "ob" in kinds:
                 for z in zones_mod.find_order_blocks(series, tf):
                     found.append(("ob", z["edge"], z["bottom"], z["top"], z["born"]))
@@ -972,7 +988,9 @@ class GoldBot:
                      if not (f[0] == "rb" and any(abs(f[1] - e) <= 0.5 for e in ob_edges))]
             bar = series[-1]
             for kind, edge, bot, top, born in found:
-                first = bot if bot > price else top          # the edge price meets first
+                # a gap names its 50 percent, his course; a block or a wick
+                # names the edge price meets first
+                first = edge if kind == "fvg" else (bot if bot > price else top)
                 if abs(first - price) <= band:
                     out.append((text_ar.zone_approach_line(
                                     text_ar.ZONE_WORD[kind], first,
