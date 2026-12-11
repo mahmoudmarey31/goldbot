@@ -46,42 +46,61 @@ def bar_ohlc(bar):
     return [float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])]
 
 
-def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL):
-    """Why the last closed higher-frame bar cannot be trusted, or None.
-
-    Cross-frame only. The hourly series chained perfectly to itself before and
-    after the revision, so a check inside one series would have passed a bar
-    that was wrong. What catches it is the entry frame: the higher bar's open
-    and close must be the open of the first entry-frame bar in its window and
-    the close of the last one, and no entry-frame bar may trade outside its
-    high or low. The boundaries are only compared when the entry frame actually
-    covers them, so a gap in the entry frame is not read as a fault.
-    """
-    if not htf_bars or not ltf_bars or not htf_secs or not ltf_secs:
-        return None
-    bar = htf_bars[-1]
-    start = float(bar[0])
+def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
+    """One boundary comparison for a given session offset, or None when it agrees."""
+    start = float(htf_bar[0]) + offset
     end = start + float(htf_secs)
     inside = [b for b in ltf_bars if start <= float(b[0]) < end]
     if not inside:
         return None
     first, last = inside[0], inside[-1]
-    if float(first[0]) == start and abs(float(first[1]) - float(bar[1])) > tol:
-        return {"reason": "open_mismatch", "bar_ts": start,
-                "htf": round(float(bar[1]), 2), "ltf": round(float(first[1]), 2),
-                "gap": round(abs(float(first[1]) - float(bar[1])), 2)}
-    if float(last[0]) == end - float(ltf_secs) and abs(float(last[4]) - float(bar[4])) > tol:
-        return {"reason": "close_mismatch", "bar_ts": start,
-                "htf": round(float(bar[4]), 2), "ltf": round(float(last[4]), 2),
-                "gap": round(abs(float(last[4]) - float(bar[4])), 2)}
+    if float(first[0]) == start and abs(float(first[1]) - float(htf_bar[1])) > tol:
+        return {"reason": "open_mismatch", "bar_ts": float(htf_bar[0]),
+                "htf": round(float(htf_bar[1]), 2), "ltf": round(float(first[1]), 2),
+                "gap": round(abs(float(first[1]) - float(htf_bar[1])), 2)}
+    if float(last[0]) == end - float(ltf_secs) and abs(float(last[4]) - float(htf_bar[4])) > tol:
+        return {"reason": "close_mismatch", "bar_ts": float(htf_bar[0]),
+                "htf": round(float(htf_bar[4]), 2), "ltf": round(float(last[4]), 2),
+                "gap": round(abs(float(last[4]) - float(htf_bar[4])), 2)}
     hi = max(float(b[2]) for b in inside)
     lo = min(float(b[3]) for b in inside)
-    if float(bar[2]) > hi + tol or float(bar[3]) < lo - tol:
-        return {"reason": "envelope", "bar_ts": start,
-                "htf": [round(float(bar[2]), 2), round(float(bar[3]), 2)],
+    if float(htf_bar[2]) > hi + tol or float(htf_bar[3]) < lo - tol:
+        return {"reason": "envelope", "bar_ts": float(htf_bar[0]),
+                "htf": [round(float(htf_bar[2]), 2), round(float(htf_bar[3]), 2)],
                 "ltf": [round(hi, 2), round(lo, 2)],
-                "gap": round(max(abs(float(bar[2]) - hi), abs(float(bar[3]) - lo)), 2)}
+                "gap": round(max(abs(float(htf_bar[2]) - hi),
+                                 abs(float(htf_bar[3]) - lo)), 2)}
     return None
+
+
+def bar_fault(htf_bars, ltf_bars, htf_secs, ltf_secs, tol=BAR_CHAIN_TOL):
+    """Why the last closed higher-frame bar cannot be trusted, or None.
+
+    Cross-frame only: a series can chain perfectly to itself and still be wrong.
+    The higher bar's open and close must be the open of the first entry-frame
+    bar in its window and the close of the last one, and no entry-frame bar may
+    trade outside its high or low.
+
+    The provider's own daily and weekly bars start their session at a different
+    hour than their stamp (this feed stamps a 22:00 UTC session at 00:00), so
+    the boundary is tried at every offset within the frame's first hours and the
+    bar is only refused when it disagrees at all of them. A bar that was simply
+    rewritten has no offset that makes it agree.
+    """
+    if not htf_bars or not ltf_bars or not htf_secs or not ltf_secs:
+        return None
+    bar = htf_bars[-1]
+    steps = int(ltf_secs) or 1
+    offsets = [0]
+    for k in (1, 2, 3, 4, 6, 8):
+        offsets.extend([-k * steps, k * steps])
+    first_fault = None
+    for offset in offsets:
+        fault = _fault_at(bar, ltf_bars, htf_secs, ltf_secs, tol, offset)
+        if fault is None:
+            return None
+        first_fault = first_fault or fault
+    return first_fault
 
 
 def bar_revised(seen, ohlc, tol=BAR_CHAIN_TOL):

@@ -1707,6 +1707,19 @@ def test_the_break_and_sweep_buffers_are_wider_than_the_measured_gap():
     assert DEFAULTS["sweep_min_points"] > 1.5
 
 
+def test_a_daily_bar_stamped_at_a_different_session_hour_is_not_refused():
+    """This feed stamps a 22:00 UTC session at 00:00, so the boundary moves."""
+    from goldbot import crt
+    day_start = 1796860800
+    hours = [(day_start - 2 * 3600 + i * 3600, 3790.0 if i == 0 else 3795.0,
+              3796.0, 3789.0, 3795.0) for i in range(26)]
+    day = (day_start, 3790.0, 3796.0, 3789.0, 3795.0)
+    assert crt.bar_fault([day], hours, 86400, 3600) is None
+    # and a day whose numbers no hourly window explains is still refused
+    lying = (day_start, 3790.0, 3796.0, 3789.0, 3812.0)
+    assert crt.bar_fault([lying], hours, 86400, 3600) is not None
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
