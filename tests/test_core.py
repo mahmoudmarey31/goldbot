@@ -2096,3 +2096,72 @@ def test_a_daily_bar_with_no_trading_inside_it_is_not_a_bar():
     bundle = feed.drop_stub_bars({"1d": series, "1h": short_entry}, log=lines.append)
     assert [b[0] for b in bundle["1d"]] == [0, 2 * day, 3 * day], bundle["1d"]
     assert lines and "median test" in lines[0], lines
+
+
+def test_a_flat_weekend_bar_goes_even_when_hourly_bars_sit_inside_it():
+    """His rule, 11 Dec 23:54: the quarter-of-median test runs on every daily bar."""
+    from goldbot import feed
+
+    day = 86400
+    series = [(0, 3700, 3720, 3680, 3710, 0),
+              (day, 3710, 3720, 3680, 3710, 0),
+              (2 * day, 3790, 3790.62, 3790.39, 3790.5, 0),   # frozen placeholder
+              (3 * day, 3710, 3720, 3680, 3710, 0)]
+    # hourly bars sit inside every one of those days, the placeholder included
+    entry = []
+    for d in range(4):
+        for h in range(24):
+            if d == 2:
+                entry.append((d * day + h * 3600, 3790.45, 3790.62, 3790.39, 3790.5, 0))
+            else:
+                entry.append((d * day + h * 3600, 3700, 3720, 3680, 3710, 0))
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": entry}, log=lines.append,
+                                 now_ts=4 * day)
+    assert [b[0] for b in bundle["1d"]] == [0, day, 3 * day], bundle["1d"]
+    assert any("median test" in l for l in lines), lines
+
+
+def test_a_daily_bar_missing_its_days_extremes_is_not_a_bar():
+    """His rule, 11 Dec 23:54: the daily bar must hold the day's high and low."""
+    from goldbot import feed
+
+    day = 86400
+    series = [(0, 3700, 3720, 3680, 3710, 0),
+              (day, 3710, 3703, 3663, 3663, 0),      # says 3703/3663
+              (2 * day, 3710, 3720, 3680, 3710, 0)]
+    entry = []
+    for d in range(3):
+        for h in range(24):
+            if d == 1:
+                # the same day really reached 3739.52 and 3642.59
+                entry.append((d * day + h * 3600, 3700, 3739.52, 3642.59, 3700, 0))
+            else:
+                entry.append((d * day + h * 3600, 3700, 3720, 3680, 3710, 0))
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": entry}, log=lines.append,
+                                 now_ts=3 * day)
+    assert [b[0] for b in bundle["1d"]] == [0, 2 * day], bundle["1d"]
+    hit = [l for l in lines if "extremes test" in l]
+    assert hit and "3703.00" in hit[0] and "3739.52" in hit[0], lines
+
+
+def test_an_open_daily_bar_is_never_judged():
+    """A day that is still filling has a small range and unfinished extremes."""
+    from goldbot import feed
+
+    day = 86400
+    series = [(0, 3700, 3720, 3680, 3710, 0),
+              (day, 3710, 3720, 3680, 3710, 0),
+              (2 * day, 3720, 3721, 3719, 3720.5, 0)]     # two hours into the day
+    entry = []
+    for d in range(2):
+        for h in range(24):
+            entry.append((d * day + h * 3600, 3700, 3720, 3680, 3710, 0))
+    entry.append((2 * day, 3720, 3721, 3719, 3720.5, 0))
+    entry.append((2 * day + 3600, 3720.5, 3721, 3719, 3720.5, 0))
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": entry}, log=lines.append,
+                                 now_ts=2 * day + 7200)
+    assert [b[0] for b in bundle["1d"]] == [0, day, 2 * day], bundle["1d"]
+    assert not lines, lines

@@ -347,7 +347,7 @@ def make_handler(bot, store, sync, blob):
                     tf = (q.get("tf") or "1h").strip()
                     if tf not in feed_mod.TF_SECONDS:
                         return self._send(400, {"ok": False, "error": "unknown frame"})
-                    n = max(1, min(60, int(q.get("n") or 6)))
+                    n = max(1, min(400, int(q.get("n") or 6)))
                     bundle = feed_mod.bars_bundle(store, bot.cfg, cache_only=True)
                     rows = (bundle.get(tf) or [])[-n:]
                     closed = {int(b[0]) for b in feed_mod.closed_bars(bundle, tf)}

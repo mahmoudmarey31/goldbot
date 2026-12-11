@@ -837,7 +837,7 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False, caller="cycle"):
     # present a stale bar as the current one
     out["_behind"] = behind if cache_only else []
     out["_now"] = now_ts
-    drop_stub_bars(out, log=log)
+    drop_stub_bars(out, log=log, now_ts=now_ts)
     return out
 
 
@@ -847,19 +847,33 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False, caller="cycle"):
 # candle one of Monday's daily CRT and the "yesterday" low.
 STUB_ENTRY = {"1d": "1h", "1w": "4h", "1M": "1w"}
 STUB_RANGE_SHARE = 0.25      # the fallback's fraction of the median: my number
-# his fallback was named for the daily bar, so the median test runs there only;
-# on the weekly and monthly bars a window the history cannot reach keeps the bar
+# the range and extremes tests were named for the daily bar, so they run there
+# only; on the weekly and monthly frames a bar the history cannot judge stays
 STUB_MEDIAN_FRAMES = ("1d",)
+STUB_EXTREME_FRAMES = ("1d",)
+STUB_EXTREME_TOL = 0.05      # a rounding hair, not a rule of his: mine
 
 
-def drop_stub_bars(bundle, log=None):
-    """Remove higher-frame bars that hold no trading.
+def drop_stub_bars(bundle, log=None, now_ts=None):
+    """Remove higher-frame bars that are not bars.
 
-    The real test is coverage: if the entry frame's history reaches across the
-    bar's whole window and there is not one entry bar inside it, the bar is a
-    stub. Where the history does not reach back that far the question cannot be
-    answered that way, so a range under a quarter of the last twenty bars'
-    median stands in, and the log says which test dropped it.
+    Three tests, and the log names whichever one fires:
+
+    coverage  the entry frame's history reaches across the bar's window and not
+              one entry bar sits inside it: the market was shut, so it is a stub.
+    median    a range under a quarter of the last twenty bars' median. His
+              number, and it runs on every daily bar, which is what catches the
+              frozen Saturday and Sunday placeholders this feed publishes.
+    extremes  the bar does not hold its own day's high and low. The daily bar
+              here has read 3703.16 while the hourly bars of that same day
+              reached 3739.52, and a bar missing the day's real extremes cannot
+              be the previous-day level. The session hour the provider stamps is
+              not the hour it starts at, so the window is tried at every offset
+              before the bar is called wrong.
+
+    An open bar is never judged: its day is still filling, so its range is small
+    and its extremes unfinished, and dropping it would shift every "yesterday"
+    reading onto the wrong day.
     """
     for htf, ltf in STUB_ENTRY.items():
         series = bundle.get(htf)
@@ -867,31 +881,75 @@ def drop_stub_bars(bundle, log=None):
         if not series or not entry or len(series) < 3:
             continue
         step = float(TF_SECONDS[htf])
+        lstep = float(TF_SECONDS[ltf])
         e_start = float(entry[0][0])
-        e_end = float(entry[-1][0]) + float(TF_SECONDS[ltf])
+        e_end = float(entry[-1][0]) + lstep
         ranges = sorted(float(b[2]) - float(b[3]) for b in series[-20:])
         median = ranges[len(ranges) // 2] if ranges else 0.0
         keep = []
         for b in series:
             start = float(b[0])
             end = start + step
+            if now_ts is not None and end > float(now_ts):
+                keep.append(b)                  # still filling: not judged
+                continue
             covered = e_start <= start and e_end >= end
-            inside = any(start <= float(x[0]) < end for x in entry)
-            if covered:
-                if not inside:
-                    if log:
-                        log("stub dropped %s %d: no %s bars inside it (coverage test)"
-                            % (htf, int(b[0]), ltf))
-                    continue
-            elif (htf in STUB_MEDIAN_FRAMES and median
-                  and (float(b[2]) - float(b[3])) < STUB_RANGE_SHARE * median):
+            inside = [x for x in entry if start <= float(x[0]) < end]
+            if covered and not inside:
+                if log:
+                    log("stub dropped %s %d: no %s bars inside it (coverage test)"
+                        % (htf, int(b[0]), ltf))
+                continue
+            if (htf in STUB_MEDIAN_FRAMES and median
+                    and (float(b[2]) - float(b[3])) < STUB_RANGE_SHARE * median):
                 if log:
                     log("stub dropped %s %d: range %.2f under a quarter of the median %.2f "
                         "(median test)" % (htf, int(b[0]), float(b[2]) - float(b[3]), median))
                 continue
+            if inside and htf in STUB_EXTREME_FRAMES:
+                miss = _missing_extremes(b, entry, step, lstep)
+                if miss:
+                    if log:
+                        log("stub dropped %s %d: high %.2f low %.2f but the %s bars of its "
+                            "day reached high %.2f low %.2f (extremes test)"
+                            % (htf, int(b[0]), miss[0], miss[1], ltf, miss[2], miss[3]))
+                    continue
             keep.append(b)
         bundle[htf] = keep
     return bundle
+
+
+def _missing_extremes(bar, entry, step, lstep):
+    """(high, low, entry high, entry low) when no session window explains the bar.
+
+    None when some window does hold the bar's high and low, or when no window
+    has entry bars in it to compare against. The provider stamps one session
+    hour and starts at another, so the offsets the cross-frame guard already
+    tries are tried here too, and a bar is only called wrong when every window
+    that has bars in it disagrees.
+    """
+    start = float(bar[0])
+    high, low = float(bar[2]), float(bar[3])
+    offsets = [0, -int(step)]
+    for k in (1, 2, 3, 4, 6, 8):
+        offsets.extend([-k * lstep, k * lstep])
+    worst = None
+    for off in offsets:
+        w0 = start + off
+        w1 = w0 + step
+        win = [x for x in entry if w0 <= float(x[0]) < w1]
+        if not win:
+            continue
+        e_high = max(float(x[2]) for x in win)
+        e_low = min(float(x[3]) for x in win)
+        if high >= e_high - STUB_EXTREME_TOL and low <= e_low + STUB_EXTREME_TOL:
+            return None                       # this window explains the bar
+        short = max(e_high - high, low - e_low)
+        if worst is None or short > worst[4]:
+            worst = (high, low, e_high, e_low, short)
+    if worst is None:
+        return None
+    return worst[:4]
 
 
 def closed_bars(bundle, tf):
