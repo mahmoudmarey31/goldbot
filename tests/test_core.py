@@ -2073,3 +2073,26 @@ def test_the_first_bar_after_a_closure_is_excused_only_on_its_open():
     flat = [b(i * 900, 3695, 3697, 3694, 3696) for i in range(16)]
     fault = crt.bar_fault([b(0, 3720, 3726, 3694, 3725)], flat, 14400, 900, now=10 ** 9)
     assert fault and fault["reason"] == "open_mismatch", fault
+
+
+def test_a_daily_bar_with_no_trading_inside_it_is_not_a_bar():
+    """His rule, 11 Dec 23:45: a weekend stub leaves the ladder and the yesterday level."""
+    from goldbot import feed
+
+    day = 86400
+    series = [(0, 3700, 3720, 3680, 3710, 0),
+              (day, 3710, 3713, 3710, 3712, 0),
+              (2 * day, 3712, 3740, 3700, 3730, 0),
+              (3 * day, 3730, 3750, 3720, 3740, 0)]
+    entry = [(i * 3600, 3700, 3720, 3680, 3710, 0) for i in range(24)]
+    entry += [(2 * day + i * 3600, 3712, 3740, 3700, 3730, 0) for i in range(24)]
+    entry += [(3 * day + i * 3600, 3730, 3750, 3720, 3740, 0) for i in range(24)]
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": entry}, log=lines.append)
+    assert [b[0] for b in bundle["1d"]] == [0, 2 * day, 3 * day], bundle["1d"]
+    assert lines and "coverage test" in lines[0], lines
+    short_entry = [(3 * day + i * 3600, 3730, 3750, 3720, 3740, 0) for i in range(24)]
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": short_entry}, log=lines.append)
+    assert [b[0] for b in bundle["1d"]] == [0, 2 * day, 3 * day], bundle["1d"]
+    assert lines and "median test" in lines[0], lines

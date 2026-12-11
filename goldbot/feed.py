@@ -837,7 +837,61 @@ def bars_bundle(store, cfg, now_ts=None, cache_only=False, caller="cycle"):
     # present a stale bar as the current one
     out["_behind"] = behind if cache_only else []
     out["_now"] = now_ts
+    drop_stub_bars(out, log=log)
     return out
+
+
+# His rule, 11 Dec 23:45: a daily bar with no trading inside it is not a bar.
+# This feed publishes Saturday and Sunday daily bars: 5 Dec ran 13.34 points and
+# 6 Dec 3.31, against weekday ranges of 40 to 158, and such a stub would become
+# candle one of Monday's daily CRT and the "yesterday" low.
+STUB_ENTRY = {"1d": "1h", "1w": "4h", "1M": "1w"}
+STUB_RANGE_SHARE = 0.25      # the fallback's fraction of the median: my number
+# his fallback was named for the daily bar, so the median test runs there only;
+# on the weekly and monthly bars a window the history cannot reach keeps the bar
+STUB_MEDIAN_FRAMES = ("1d",)
+
+
+def drop_stub_bars(bundle, log=None):
+    """Remove higher-frame bars that hold no trading.
+
+    The real test is coverage: if the entry frame's history reaches across the
+    bar's whole window and there is not one entry bar inside it, the bar is a
+    stub. Where the history does not reach back that far the question cannot be
+    answered that way, so a range under a quarter of the last twenty bars'
+    median stands in, and the log says which test dropped it.
+    """
+    for htf, ltf in STUB_ENTRY.items():
+        series = bundle.get(htf)
+        entry = bundle.get(ltf)
+        if not series or not entry or len(series) < 3:
+            continue
+        step = float(TF_SECONDS[htf])
+        e_start = float(entry[0][0])
+        e_end = float(entry[-1][0]) + float(TF_SECONDS[ltf])
+        ranges = sorted(float(b[2]) - float(b[3]) for b in series[-20:])
+        median = ranges[len(ranges) // 2] if ranges else 0.0
+        keep = []
+        for b in series:
+            start = float(b[0])
+            end = start + step
+            covered = e_start <= start and e_end >= end
+            inside = any(start <= float(x[0]) < end for x in entry)
+            if covered:
+                if not inside:
+                    if log:
+                        log("stub dropped %s %d: no %s bars inside it (coverage test)"
+                            % (htf, int(b[0]), ltf))
+                    continue
+            elif (htf in STUB_MEDIAN_FRAMES and median
+                  and (float(b[2]) - float(b[3])) < STUB_RANGE_SHARE * median):
+                if log:
+                    log("stub dropped %s %d: range %.2f under a quarter of the median %.2f "
+                        "(median test)" % (htf, int(b[0]), float(b[2]) - float(b[3]), median))
+                continue
+            keep.append(b)
+        bundle[htf] = keep
+    return bundle
 
 
 def closed_bars(bundle, tf):
