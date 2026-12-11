@@ -930,9 +930,11 @@ def _missing_extremes(bar, entry, step, lstep):
     """
     start = float(bar[0])
     high, low = float(bar[2]), float(bar[3])
-    offsets = [0, -int(step)]
-    for k in (1, 2, 3, 4, 6, 8):
-        offsets.extend([-k * lstep, k * lstep])
+    # the stamp is not where the session starts: this feed's daily bars are
+    # explained by a session opening three or four hours before their stamp, so
+    # the day is tried at those hours and the bar is only wrong when every one
+    # of them disagrees. Nothing forward: a bar cannot borrow the next day.
+    offsets = [0, -int(lstep), -2 * int(lstep), -3 * int(lstep), -4 * int(lstep)]
     worst = None
     for off in offsets:
         w0 = start + off
@@ -945,7 +947,9 @@ def _missing_extremes(bar, entry, step, lstep):
         if high >= e_high - STUB_EXTREME_TOL and low <= e_low + STUB_EXTREME_TOL:
             return None                       # this window explains the bar
         short = max(e_high - high, low - e_low)
-        if worst is None or short > worst[4]:
+        # the numbers in the log are the bar's own stamped day, not whichever
+        # shifted window disagreed hardest: that is the day he asked about
+        if off == 0 or worst is None:
             worst = (high, low, e_high, e_low, short)
     if worst is None:
         return None

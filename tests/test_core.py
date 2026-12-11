@@ -2165,3 +2165,26 @@ def test_an_open_daily_bar_is_never_judged():
                                  now_ts=2 * day + 7200)
     assert [b[0] for b in bundle["1d"]] == [0, day, 2 * day], bundle["1d"]
     assert not lines, lines
+
+
+def test_a_daily_bar_is_judged_on_its_own_session_not_its_stamp():
+    """This feed stamps the day at an hour its session does not start at."""
+    from goldbot import feed
+
+    day = 86400
+    series = [(0, 3700, 3710, 3690, 3700, 0),
+              (day, 3700, 3710, 3690, 3700, 0),      # misses an hour-22 spike
+              (2 * day, 3700, 3710, 3690, 3700, 0)]
+    entry = []
+    for d in range(3):
+        for h in range(24):
+            if d == 1 and h == 22:
+                entry.append((d * day + h * 3600, 3700, 3750, 3695, 3740, 0))
+            else:
+                entry.append((d * day + h * 3600, 3700, 3710, 3690, 3700, 0))
+    lines = []
+    bundle = feed.drop_stub_bars({"1d": series, "1h": entry}, log=lines.append,
+                                 now_ts=3 * day)
+    # the stamped day disagrees, a session opening three hours earlier does not
+    assert [b[0] for b in bundle["1d"]] == [0, day, 2 * day], bundle["1d"]
+    assert not lines, lines
