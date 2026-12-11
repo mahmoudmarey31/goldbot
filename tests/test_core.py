@@ -2049,3 +2049,27 @@ def test_both_zone_alerts_carry_the_side_his_rule_gives_them():
         "السعر رايح لمنطقه FVG عند 3753.56\nالاتجاه : بيع")
     assert t.zone_rejection_text("FVG", [3683.55, 3641.27], "بيع") == (
         "حصل رفض من FVG\nالاتجاه : بيع\nاهدافك\n3683.55\n3641.27")
+
+
+def test_the_first_bar_after_a_closure_is_excused_only_on_its_open():
+    """His rule, 11 Dec 23:44: the reopen open is a session artifact, nothing else is excused."""
+    from goldbot import crt
+
+    def b(ts, o, h, l, c):
+        return (ts, o, h, l, c, 0)
+
+    inside = [b(0, 3695, 3697, 3694, 3696), b(900, 3696, 3698, 3695, 3697),
+              b(1800, 3697, 3699, 3696, 3698), b(2700, 3698, 3700, 3697, 3699),
+              b(11700, 3720, 3722, 3719, 3721), b(12600, 3721, 3723, 3720, 3722),
+              b(13500, 3722, 3726, 3721, 3725)]
+    bar = b(0, 3720, 3726, 3694, 3725)
+    assert crt.bar_fault([bar], inside, 14400, 900, now=10 ** 9) is None
+    wrong_close = b(0, 3720, 3726, 3694, 3700)
+    fault = crt.bar_fault([wrong_close], inside, 14400, 900, now=10 ** 9)
+    assert fault and fault["reason"] == "close_mismatch", fault
+    outside = b(0, 3720, 3740, 3694, 3725)
+    fault = crt.bar_fault([outside], inside, 14400, 900, now=10 ** 9)
+    assert fault and fault["reason"] == "envelope", fault
+    flat = [b(i * 900, 3695, 3697, 3694, 3696) for i in range(16)]
+    fault = crt.bar_fault([b(0, 3720, 3726, 3694, 3725)], flat, 14400, 900, now=10 ** 9)
+    assert fault and fault["reason"] == "open_mismatch", fault

@@ -63,6 +63,14 @@ def bar_ohlc(bar):
     return [float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])]
 
 
+# A gap between two entry bars longer than this many intervals is a market
+# closure, not a missing print. The first higher-frame bar whose window holds
+# that gap is exempt from the open-side test only: its open is a session
+# artifact of the reopen, while its close and its range still catch a bar that
+# is genuinely wrong. The multiple is my number.
+CLOSURE_SLACK = 1.5
+
+
 def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
     """(compared, fault) for one boundary offset.
 
@@ -79,7 +87,11 @@ def _fault_at(htf_bar, ltf_bars, htf_secs, ltf_secs, tol, offset):
     # offset can pick up the neighbouring bar and call that a disagreement
     if float(first[0]) != start or float(last[0]) + float(ltf_secs) != end:
         return False, None
-    if abs(float(first[1]) - float(htf_bar[1])) > tol:
+    # a closure inside the window: the open of this bar is where the session
+    # resumed, not where the entry frame opened, so only the open test is waived
+    closed_gap = any(float(inside[i + 1][0]) - float(inside[i][0]) > CLOSURE_SLACK * float(ltf_secs)
+                     for i in range(len(inside) - 1))
+    if not closed_gap and abs(float(first[1]) - float(htf_bar[1])) > tol:
         return True, {"reason": "open_mismatch", "bar_ts": float(htf_bar[0]),
                       "htf": round(float(htf_bar[1]), 2), "ltf": round(float(first[1]), 2),
                       "gap": round(abs(float(first[1]) - float(htf_bar[1])), 2)}
