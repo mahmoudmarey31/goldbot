@@ -266,12 +266,12 @@ def signal_block(verdict, crt_data, price_his, levels):
         for done in (verdict or {}).get("spent") or []:
             rows.append(spent_line(done, price_his))
         return rows
-    spent = (verdict or {}).get("spent") or []
-    if spent:
-        rows = [spent_line(r, price_his) for r in spent]
-        return rows
     direction, note = verdict_direction(verdict, crt_data, price_his)
-    return [dir_line(direction, note)]
+    rows = [dir_line(direction, note)]
+    # a finished rung keeps its one line, under the side, never inside it
+    for done in (verdict or {}).get("spent") or []:
+        rows.append(spent_line(done, price_his))
+    return rows
 
 
 def plan_text(cfg, tz, quote, price_his, levels, lvl_data, struct, pos, calib,

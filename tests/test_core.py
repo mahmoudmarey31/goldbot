@@ -1744,14 +1744,24 @@ def test_a_rung_whose_target_has_passed_is_finished_not_live():
     assert v["reason"] == "target_reached", v
     assert not (v.get("setups") or []), v              # never in the live block
     rows = text_ar.signal_block(v, data, 3724.26, [])
-    assert len(rows) == 1 and rows[0].startswith("منتهي: CRT 4h بيع"), rows
-    assert "3795.40" in rows[0] and "3724.26" in rows[0], rows
+    assert len(rows) == 2, rows
+    assert rows[0].startswith("الاتجاه: مش محدد"), rows      # the side line stays
+    assert rows[1].startswith("منتهي: CRT 4h بيع"), rows
+    assert "3795.40" in rows[1] and "3724.26" in rows[1], rows
     # with the target still ahead it is live, and the reward runs from price
     v2 = crt.verdict(data, None, 3800.0, False)
     assert v2["state"] == "aligned" and v2["setups"], v2
     live = text_ar.signal_block(v2, data, 3800.0, [])
     assert "مكافأة 4.60 نقطة" in "\n".join(live), live
     assert "منتهي" not in "\n".join(live), live
+    # a held rung and a finished one together: the side line stays, the finished
+    # rung gets its own line under it
+    held = dict(short, candle2_high=3850.0)          # its stop sits inside the wick
+    v3 = crt.verdict({"rungs": [held]}, None, 3724.26, False)
+    rows3 = text_ar.signal_block(v3, {"rungs": [held]}, 3724.26, [])
+    assert rows3[0].startswith("الاتجاه:") and rows3[1].startswith("منتهي: CRT 4h بيع"), rows3
+    v4 = crt.verdict({"rungs": [held]}, None, 3830.0, False)
+    assert v4["reason"] == "stop_not_confirmed" and v4.get("spent") == [], v4
 
 
 if __name__ == "__main__":

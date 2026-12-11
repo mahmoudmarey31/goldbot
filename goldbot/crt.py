@@ -385,9 +385,13 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
     # a rung whose stop sits inside its own sweep is held, not stopped: it dies
     # only when price clears the wick, never the CRL the stop came from
     alive = [r for r in done if stop_intact_at(r, price, effective_stop(r))]
+    # a rung whose target price has already passed is finished, never live: it
+    # leaves the live block before anything else looks at it
+    spent = [r for r in alive if target_passed(r, price)]
+    alive = [r for r in alive if not target_passed(r, price)]
     confirmed = [r for r in alive if stop_beyond_sweep(r)]
     unconfirmed = [r for r in alive if not stop_beyond_sweep(r)]
-    if done and not alive:
+    if done and not alive and not spent:
         return {"state": "stay_out", "reason": "setup_dead"}
     if pos:
         side = pos.get("side")
@@ -396,16 +400,13 @@ def verdict(crt, asia, price, news_blackout, pos=None, cfg=None):
             return {"state": "turned", "reason": "crt_against_position", "setups": against,
                     "pos_side": side}
         return {"state": "wait", "reason": "in_trade"}
-    # a rung whose target price has already passed is finished, never live
-    spent = [r for r in confirmed if target_passed(r, price)]
-    confirmed = [r for r in confirmed if not target_passed(r, price)]
     if confirmed:
         return {"state": "aligned", "reason": "crt", "setups": confirmed, "spent": spent}
-    if spent and not unconfirmed:
-        return {"state": "wait", "reason": "target_reached", "spent": spent}
     if unconfirmed:
         return {"state": "wait", "reason": "stop_not_confirmed",
-                "rung": unconfirmed[0], "held": unconfirmed}
+                "rung": unconfirmed[0], "held": unconfirmed, "spent": spent}
+    if spent:
+        return {"state": "wait", "reason": "target_reached", "spent": spent}
     pending = [r for r in crt.get("rungs", [])
                if r.get("sweep_side") and not r.get("complete") and not r.get("refused")]
     # candle two that is still open, on every frame that has one: this is the
