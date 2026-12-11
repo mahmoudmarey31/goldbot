@@ -702,6 +702,19 @@ class GoldBot:
             if ev["type"] == "crt":
                 body = text_ar.crt_alert(ev["rung"], snap["lvl"]["levels"], time.time(), snap["price_his"])
                 full = text_ar.crt_alert_full(ev["rung"], snap["lvl"]["levels"])
+                if not crt_mod.stop_beyond_sweep(ev["rung"]):
+                    # the stop sits inside the wick that made the setup: his
+                    # call at 03:15 is that price never hit it. Held and
+                    # counted until he states the exact stop rule.
+                    sweep = crt_mod.sweep_extreme(ev["rung"])
+                    held.append(("stop_inside_sweep",
+                                 "CRT %s %s | entry %s stop %s sweep %s gap %s" % (
+                                     ev["rung"]["htf"], ev["rung"].get("direction"),
+                                     text_ar.p(crt_mod.entry_price(ev["rung"], snap["price_his"])),
+                                     text_ar.p(ev["rung"].get("stop")), text_ar.p(sweep),
+                                     text_ar.p(abs(float(ev["rung"]["stop"]) - float(sweep)))),
+                                 body, full, [ev["key"]]))
+                    continue
                 entry = crt_mod.entry_price(ev["rung"], snap["price_his"])
                 if not crt_mod.entry_side_ok(ev["rung"].get("direction"), entry,
                                              ev["rung"].get("stop")):

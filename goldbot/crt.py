@@ -103,6 +103,7 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     state = {
         "crh": crh, "crl": crl, "range": crh - crl,
         "candle1_ts": candle1[0], "candle2_ts": candle2[0],
+        "candle2_high": candle2[2], "candle2_low": candle2[3],
         "candle3_ts": candle3[0] if candle3 else None,
         "candle3_open": candle3[1] if candle3 else None,
         "opened_inside": opened_inside, "body_inside": body_inside,
@@ -124,6 +125,35 @@ def _rung_state(htf_bars, ltf_bars, forming=None):
     # FVG on the entry frame that candle three could retest
     state["fvg"] = _entry_fvg(ltf_bars, state["direction"], crl, crh)
     return state
+
+
+def stop_beyond_sweep(rung):
+    """False when the stop the rung carries sits inside candle two's own sweep.
+
+    A long that swept the low to 3661.89 and then calls its stop at the CRL
+    3663.43 is stopped out by the very wick that made it a setup. Until he
+    states the exact rule the stop is left as it is and such a CRT is held and
+    logged instead of pushed.
+    """
+    if not rung or rung.get("stop") is None:
+        return True
+    side = rung.get("sweep_side") or rung.get("direction")
+    stop = float(rung["stop"])
+    if side in ("low", "long"):
+        low = rung.get("candle2_low")
+        return True if low is None else stop < float(low)
+    high = rung.get("candle2_high")
+    return True if high is None else stop > float(high)
+
+
+def sweep_extreme(rung):
+    """The wick extreme candle two took, the level a stop has to clear."""
+    if not rung:
+        return None
+    side = rung.get("sweep_side") or rung.get("direction")
+    if side in ("low", "long"):
+        return rung.get("candle2_low")
+    return rung.get("candle2_high")
 
 
 def entry_price(rung, price_his=None):
@@ -210,7 +240,8 @@ def shift_rung(rung, offset):
     """
     if not rung:
         return rung
-    for key in ("crh", "crl", "stop", "target", "candle3_open"):
+    for key in ("crh", "crl", "stop", "target", "candle3_open",
+                "candle2_high", "candle2_low"):
         if rung.get(key) is not None:
             rung[key] = float(rung[key]) + offset
     for key in ("top", "bot"):

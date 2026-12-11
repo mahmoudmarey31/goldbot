@@ -1947,6 +1947,26 @@ def test_the_stop_line_never_prints_a_zero_distance():
 
 
 
+def test_a_crt_whose_stop_sits_inside_its_own_sweep_is_held():
+    from goldbot import crt
+
+    # the 02:00 candle swept the low to 3661.89 and the rung's stop is the CRL
+    # 3663.43: the stop is inside the wick that made the setup
+    c1 = (1796936400, 3682.51, 3688.45, 3663.43, 3663.62, 0.0)
+    c2 = (1796940000, 3663.90, 3672.21, 3661.89, 3662.22, 0.0)
+    rung = crt._rung_state([c1, c2], [], None)
+    assert rung["complete"] is True
+    assert crt.stop_beyond_sweep(rung) is False
+    assert crt.sweep_extreme(rung) == 3661.89
+    # a stop under the wick clears it, and the mirrored short behaves the same
+    assert crt.stop_beyond_sweep(dict(rung, stop=3661.50)) is True
+    short = dict(rung, direction="short", sweep_side="high", stop=3672.21,
+                 candle2_high=3672.21, candle2_low=3661.89)
+    assert crt.stop_beyond_sweep(short) is False
+    assert crt.stop_beyond_sweep(dict(short, stop=3673.00)) is True
+
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
