@@ -177,10 +177,22 @@ class StateSync(threading.Thread):
         self.last_error = None
 
     def _mtime(self):
-        try:
-            return os.path.getmtime(self.db_path)
-        except OSError:
-            return None
+        """Fingerprint of the database as it is actually being written.
+
+        The store runs SQLite in WAL mode, so a write lands in the -wal sidecar
+        and the main file's mtime does not move until a checkpoint. Watching the
+        main file alone read as "nothing changed" for the whole life of the
+        process: the copier saved once at boot and never again, and every deploy
+        restored a state from hours back.
+        """
+        stamp = []
+        for path in (self.db_path, self.db_path + "-wal"):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            stamp.append((os.path.basename(path), st.st_mtime_ns, st.st_size))
+        return tuple(stamp) or None
 
     def flush(self, force=True):
         mtime = self._mtime()

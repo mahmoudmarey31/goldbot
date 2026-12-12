@@ -2242,3 +2242,38 @@ def test_the_market_shut_is_read_from_the_feed_not_a_calendar():
     assert b.market_shut(stale, 3720.0) is False
     b.store["last_tick"] = {"ts": int(now - 30), "price": 3720.0}
     assert b.market_shut(stale, 3720.0) is False
+
+
+def test_the_state_copier_saves_after_boot_when_the_database_changes():
+    """The store writes in WAL, so the main file's mtime never moves and the
+    copier used to save once at boot and never again."""
+    import time
+    from goldbot import persist
+
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.sqlite")
+    store = Store(path)
+
+    class Blob:
+        def __init__(self):
+            self.saved = []
+
+        def save(self, data):
+            self.saved.append(data)
+
+        def load(self):
+            return self.saved[-1] if self.saved else b""
+
+    blob = Blob()
+    sync = persist.StateSync(path, blob, every=1, log=lambda m: None)
+    assert sync.flush(force=True) is True
+    assert sync.saves == 1
+    before = sync._mtime()
+    store.set("probe", {"n": 1})
+    after = sync._mtime()
+    assert after != before, "a write has to move the fingerprint"
+    assert any(name.endswith("-wal") for name, _, _ in after), \
+        "the fingerprint has to include the WAL sidecar, where the write lands"
+    time.sleep(1.1)
+    assert sync.flush(force=False) is True, "the copier must save after boot"
+    assert sync.saves == 2
